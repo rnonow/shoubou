@@ -225,6 +225,7 @@ function sync_(token, snap) {
     dues: (d.dues || []).map(function (x) { return { fy: Number(x.fy), amount: Number(x.amount) || 0 }; }),
     can_account: canAccount_(me, d.members),
     team_name: d.team_name,
+    app_version: typeof APP_VERSION === 'undefined' ? '' : APP_VERSION, // 画面の版（Version.gs）
   };
   if (me.is_admin === 'true') out.join_code = d.join_code;
   return out;

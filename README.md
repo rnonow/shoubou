@@ -11,6 +11,7 @@
 | 場所 | 中身 |
 |---|---|
 | `gas/Code.gs` | サーバー側の処理（Apps Script） |
+| `gas/Version.gs` | 画面の版（`src/build.py` が自動で作る）。古い画面が開いたままのときに知らせるため |
 | `gas/index.html` | 画面（`src/` から自動生成。直接は編集しない） |
 | `gas/appsscript.json` | Apps Script の設定（タイムゾーン・公開範囲） |
 | `src/` | 画面の元ファイル。編集したら `python3 src/build.py` |

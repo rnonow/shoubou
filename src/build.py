@@ -9,6 +9,8 @@ js = re.sub(r"^\s*/\*\*.*?\*/\s*$", "", js, flags=re.M)
 for name, src in (("app.js", js), ("guard.html", guard), ("style.css", css)):
     if name != "style.css" and ("/*" in src or "*/" in src):
         raise SystemExit(f"{name} に /* か */ が残っています（Apps Script が削ってしまうので書き換えてください）")
+import hashlib
+version = hashlib.sha256((css + js + guard).encode()).hexdigest()[:10]  # 画面の版。古い画面が開いたままかどうかを見分ける
 def page(cfg, title):
     return f"""<!DOCTYPE html>
 <html lang="ja"><head>
@@ -34,7 +36,8 @@ def page(cfg, title):
 {js}</script>
 </body></html>
 """
-gas_cfg = 'window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?> };'
+gas_cfg = 'window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?>, VERSION: "' + version + '" };'
 (root / "gas" / "index.html").write_text(page(gas_cfg, "消防団連絡アプリ"))
 (root / "demo.html").write_text(page('window.APP_CONFIG = { MODE: "demo", TEAM_NAME: "消防団" };', "消防団連絡アプリ（お試し）"))
+(root / "gas" / "Version.gs").write_text(f"// src/build.py が自動で作る（手で書き換えない）\nvar APP_VERSION = '{version}';\n")
 print("built")

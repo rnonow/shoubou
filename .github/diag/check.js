@@ -17,7 +17,7 @@ const url = process.env.APP_URL;
     for (const f of p.frames()) {
       try {
         const r = await f.evaluate(() => ({
-          stage: window.__stage, booted: window.__booted, cfg: !!window.APP_CONFIG,
+          stage: window.__stage, booted: window.__booted, cfg: !!window.APP_CONFIG, version: (window.APP_CONFIG || {}).VERSION, ledgerButton: [...document.scripts].some((s) => s.text.includes("golist")),
           scripts: [...document.scripts].map((s) => (s.src ? 'src' : 'inline') + ':' + s.text.length),
           big: [...document.scripts].filter((s) => s.text.length > 20000 && s.text.includes('__stage')).map((s) => ({ head: s.text.slice(0, 300), tail: s.text.slice(-600) })),
           text: document.body ? document.body.innerText.replace(/\s+/g, ' ').slice(0, 300) : '',
