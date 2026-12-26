@@ -96,3 +96,4 @@ html{background:#f4f4f5}
 .overlay p{margin:8px 12px 0;text-align:center}
 .overlay img{max-height:80vh}
 .thumb{border:1px solid #ddd;flex:none}
+#newl,#ledlist{scroll-margin-top:64px}
