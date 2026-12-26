@@ -95,6 +95,13 @@ html{background:#f4f4f5}
 .pxrow>span{flex:1;min-width:0}
 .pxrow .rsvp{flex:0 0 200px;margin:6px 0}
 .pxrow .rsvp button{font-size:15px;padding:9px 0}
+.rcrow{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #eee}
+.rcrow .thumb{flex:0 0 96px}
+.rcrow>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.rcrow .btn{margin-top:6px}
+.overlay p{margin:8px 12px 0;text-align:center}
+.overlay img{max-height:80vh}
+.thumb{border:1px solid #ddd;flex:none}
 </style>
 <script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?> };</script>
 </head><body>
@@ -234,7 +241,7 @@ function mock(action, b) {
       case "notices.delete": db.notices = db.notices.filter((n) => n.id !== b.id); break;
       case "receipts.add": saveImgs(b.images).forEach((fid) => db.receipts.push({ id: String(++db.seq), file_id: fid, amount: b.amount ? Number(b.amount) : null, memo: b.memo, sent_by: meId, sent_at: new Date().toISOString(), status: "pending", entry_id: "" })); break;
       case "receipts.delete": db.receipts = db.receipts.filter((r) => r.id !== b.id); break;
-      case "receipts.dismiss": db.receipts.find((r) => r.id === b.id).status = "done"; break;
+      case "receipts.dismiss": db.receipts.find((r) => r.id === b.id).status = b.undo ? "pending" : "done"; break;
       case "ledger.add": case "ledger.update": {
         const ids = (b.receipt_ids || []).slice();
         saveImgs(b.images).forEach((fid) => { const id = String(++db.seq); db.receipts.push({ id, file_id: fid, sent_by: meId, sent_at: new Date().toISOString(), status: "linked" }); ids.push(id); });
@@ -692,7 +699,7 @@ const inflight = {};
 function callWithTimeout(action, body, ms) {
   return Promise.race([call(action, body), new Promise((_, ng) => setTimeout(() => ng(new Error("時間切れ")), ms))]);
 }
-function photoBox(fid) { return `<span class="thumb" data-fid="${esc(fid)}"><i>読み込み中…</i><img hidden></span>`; }
+function photoBox(fid, cap) { return `<span class="thumb" data-fid="${esc(fid)}" data-cap="${esc(cap || "")}"><i>読み込み中…</i><img hidden></span>`; }
 function paint(fid) {
   document.querySelectorAll(`.thumb[data-fid="${fid}"]`).forEach((t) => {
     const img = t.querySelector("img"), i = t.querySelector("i");
@@ -715,17 +722,17 @@ function loadImages() {
     t.onclick = async () => {
       if (inflight[fid] === "error") { inflight[fid] = false; t.querySelector("i").textContent = "読み込み中…"; return loadOne(fid); }
       if (!imgCache[fid]) return;
-      showImage(imgCache[fid]); // まず小さい画像で開き、大きい画像が届いたら差し替える
+      showImage(fullCache[fid] || imgCache[fid], t.dataset.cap, fid); // まず小さい画像で開き、大きい画像が届いたら差し替える
       if (!fullCache[fid]) {
         try { fullCache[fid] = (await callWithTimeout("image", { file_id: fid }, 40000)).data; } catch (e) { return; }
       }
-      const ov = document.querySelector(".overlay img"); if (ov) ov.src = fullCache[fid];
+      const ov = document.querySelector(`.overlay[data-fid="${fid}"] img`); if (ov) ov.src = fullCache[fid];
     };
   });
 }
-function showImage(src) {
-  const ov = document.createElement("div"); ov.className = "overlay";
-  ov.innerHTML = `<img src="${src}"><p>タップで閉じる</p>`; ov.onclick = () => ov.remove(); document.body.append(ov);
+function showImage(src, cap, fid) {
+  const ov = document.createElement("div"); ov.className = "overlay"; ov.dataset.fid = fid || "";
+  ov.innerHTML = `<img src="${src}">${cap ? `<p>${esc(cap)}</p>` : ""}<p>タップで閉じる</p>`; ov.onclick = () => ov.remove(); document.body.append(ov);
 }
 let pendingImages = []; // 投稿前に選んだ写真（dataURL）
 function renderNotices() {
@@ -811,6 +818,54 @@ function duesStatus(fy) {
 let receiptDraft = [];   // 団員がこれから送るレシート写真
 let entryDraft = [];     // 会計が収支の行に直接付ける写真
 let editing = null;      // 修正中の行 { id?, receipt_ids: [] }
+
+// ---------- レシート一覧（送ったレシートをあとから見返す） ----------
+const RC_PAGE = 10; // 一度に出す件数（写真を1枚ずつサーバーから読むので、少しずつ出す）
+const RC_STATE = { pending: ["未処理", "none"], linked: ["収支に登録済み", "yes"], done: ["処理済み", "no"] };
+
+function receiptList() {
+  const D = state.data, all = !!D.can_account || DEMO, byRc = {};
+  (D.ledger || []).forEach((x) => x.receipt_ids.forEach((id) => (byRc[id] = x)));
+  return (D.receipts || []).filter((r) => all || r.sent_by === me().id).map((r) => {
+    const x = byRc[r.id];
+    return { r, x, st: x ? "linked" : r.status === "pending" ? "pending" : "done", y: fyOf(x ? x.date : ymdLocal(r.sent_at)) };
+  }).sort((a, b) => String(b.r.sent_at).localeCompare(String(a.r.sent_at)));
+}
+function fillReceipts() {
+  const box = $("#rcbody"); if (!box) return;
+  const D = state.data, acct = !!D.can_account || DEMO, all = receiptList();
+  const f = (state.rc = state.rc || { st: "", y: "", n: RC_PAGE });
+  const years = [...new Set(all.map((o) => o.y))].sort((a, b) => b - a);
+  const list = all.filter((o) => (!f.st || o.st === f.st) && (!f.y || o.y === f.y));
+  box.innerHTML = `<div class="row" style="flex-wrap:nowrap">
+      <select id="rcst" data-keep="no"><option value="">すべての状態</option>${Object.entries(RC_STATE).map(([k, v]) => `<option value="${k}" ${f.st === k ? "selected" : ""}>${v[0]}</option>`).join("")}</select>
+      <select id="rcy" data-keep="no"><option value="">すべての年</option>${years.map((y) => `<option value="${y}" ${f.y === y ? "selected" : ""}>${y}年</option>`).join("")}</select></div>
+    <p class="muted">${list.length}枚。写真をタップすると大きく見られます。</p>
+    ${list.slice(0, f.n).map(({ r, x, st }) => {
+      const amount = r.amount || (x && x.amount), memo = r.memo || (x && x.memo) || "", sent = new Date(r.sent_at).toLocaleDateString("ja-JP");
+      const cap = [amount ? yen(amount) : "", memo, nameOf(r.sent_by) + "・" + sent].filter(Boolean).join("　");
+      return `<div class="rcrow">${photoBox(r.file_id, cap)}<div>
+        <span class="tag ${RC_STATE[st][1]}">${RC_STATE[st][0]}</span> ${amount ? `<b>${yen(amount)}</b>` : ""}
+        ${memo ? `<div>${esc(memo)}</div>` : ""}
+        <div class="muted">${label(r.sent_by)}・${sent}</div>
+        ${x ? `<div class="muted">収支：${esc(x.date)} ${esc(x.category)} ${yen(x.amount)}</div>` : ""}
+        ${x ? `<button class="btn sub small" data-goto="${esc(x.id)}">収支の記録を見る</button>` : acct && st === "done" ? `<button class="btn sub small" data-undis="${esc(r.id)}">未処理に戻す</button>` : ""}</div></div>`;
+    }).join("") || '<p class="muted">レシートはありません。</p>'}
+    ${list.length > f.n ? `<p><button class="btn sub" id="rcmore">もっと見る（残り${list.length - f.n}枚）</button></p>` : ""}`;
+  $("#rcst").onchange = (e) => { f.st = e.target.value; f.n = RC_PAGE; fillReceipts(); };
+  $("#rcy").onchange = (e) => { f.y = Number(e.target.value) || ""; f.n = RC_PAGE; fillReceipts(); };
+  if ($("#rcmore")) $("#rcmore").onclick = () => { f.n += RC_PAGE; fillReceipts(); };
+  box.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => {
+    const x = state.data.ledger.find((y) => y.id === b.dataset.goto); if (!x) return;
+    state.fy = fyOf(x.date); render();
+    document.getElementById("led_" + x.id)?.scrollIntoView({ block: "center" });
+  }));
+  box.querySelectorAll("[data-undis]").forEach((b) => (b.onclick = () => {
+    const id = b.dataset.undis;
+    mutate("receipts.dismiss", { id, undo: true }, (d) => (d.receipts.find((r) => r.id === id).status = "pending")).then(() => toast("未処理に戻しました")).catch(ignore);
+  }));
+  loadImages();
+}
 function renderLedger() {
   const D = state.data, acct = !!D.can_account || DEMO;
   const ledger = (D.ledger || []).slice().sort((a, b) => (b.date + b.updated_at).localeCompare(a.date + a.updated_at));
@@ -850,10 +905,10 @@ function renderLedger() {
       <label>メモ</label><input id="rm" placeholder="例：夜警の差し入れ（立替：自分）">
       <p><button class="btn" id="rbtn">送る</button></p></details>
 
-    ${mine.length && !acct ? `<div class="card"><h3>送ったレシート（未処理）</h3>${mine.map((r) => `<div class="spread" style="margin:6px 0"><div class="row">${thumb(r.file_id)}<div>${r.amount ? yen(r.amount) : ""} ${esc(r.memo)}<div class="muted">${new Date(r.sent_at).toLocaleDateString("ja-JP")}</div></div></div><button class="btn sub small" data-delr="${r.id}">取り消す</button></div>`).join("")}</div>` : ""}
+    ${mine.length && !acct ? `<div class="card"><h3>送ったレシート（未処理）</h3>${mine.map((r) => `<div class="spread" style="margin:6px 0"><div class="row" style="flex-wrap:nowrap">${thumb(r.file_id)}<div>${r.amount ? yen(r.amount) : ""} ${esc(r.memo)}<div class="muted">${new Date(r.sent_at).toLocaleDateString("ja-JP")}</div></div></div><button class="btn sub small" data-delr="${r.id}">取り消す</button></div>`).join("")}</div>` : ""}
 
     ${acct ? `<div class="card"><h3>未処理のレシート（${pending.length}）</h3>
-      ${pending.map((r) => `<div class="spread" style="margin:6px 0;align-items:flex-start"><div class="row" style="align-items:flex-start">${thumb(r.file_id)}<div>${r.amount ? `<b>${yen(r.amount)}</b> ` : ""}${esc(r.memo)}<div class="muted">${label(r.sent_by)}・${new Date(r.sent_at).toLocaleDateString("ja-JP")}</div></div></div>
+      ${pending.map((r) => `<div class="spread" style="margin:6px 0;align-items:flex-start"><div class="row" style="align-items:flex-start;flex-wrap:nowrap">${thumb(r.file_id)}<div>${r.amount ? `<b>${yen(r.amount)}</b> ` : ""}${esc(r.memo)}<div class="muted">${label(r.sent_by)}・${new Date(r.sent_at).toLocaleDateString("ja-JP")}</div></div></div>
         <div style="display:flex;flex-direction:column;gap:4px"><button class="btn small" data-use="${r.id}">収支に登録</button><button class="btn sub small" data-dis="${r.id}">処理済み</button></div></div>`).join("") || '<p class="muted">ありません。</p>'}
     </div>
 
@@ -871,6 +926,8 @@ function renderLedger() {
         ${entryDraft.map((d, i) => `<span class="thumb"><img src="${d}"><button data-rme="${i}">×</button></span>`).join("")}</div>
       <input type="file" id="lf" accept="image/&#42;" multiple data-keep="no">
       <p class="row"><button class="btn" id="lbtn">${ed && ed.id ? "更新する" : "記録する"}</button>${ed ? `<button class="btn sub" id="lcancel">やめる</button>` : ""}</p></details>` : ""}
+
+    <details class="card" id="rclist" ${state.rcOpen ? "open" : ""}><summary>🧾 ${acct ? "レシート一覧" : "自分が送ったレシート"}（${receiptList().length}枚）</summary><div id="rcbody"></div></details>
 
     <div class="spread"><h2>収支（${state.fy}年）</h2><select id="fy" data-keep="no" style="width:auto">${fys.map((y) => `<option value="${y}" ${y === state.fy ? "selected" : ""}>${y}年</option>`).join("")}</select></div>
     <div class="card"><table>
@@ -898,7 +955,7 @@ function renderLedger() {
       <p class="row"><button class="btn small" id="rppdf">PDFで保存</button><button class="btn sub small" id="rpcsv">Excel用（CSV）で保存</button></p>
       <div id="rpout"></div></div>` : `<p class="muted">収支の記録・修正、活動費の受け取り、まとめの出力は会計の人と管理者だけができます。ほかの人はレシートを送れます。</p>`}
 
-    ${inFy.map((x) => `<div class="card">
+    ${inFy.map((x) => `<div class="card" id="led_${esc(x.id)}">
       <div class="spread"><div><span class="muted">${esc(x.date)}</span>　${esc(x.category) || ""} <span class="tag">${placeName(x)}</span></div><b class="${x.type === "income" ? "inc" : x.type === "expense" ? "exp" : ""}">${x.type === "income" ? "+" : x.type === "expense" ? "−" : "⇄ "}${yen(x.amount)}</b></div>
       ${x.member_id ? `<div class="muted" style="margin-top:4px">${label(x.member_id)}さんの${DUES}</div>` : ""}
       ${x.memo ? `<div style="margin-top:4px">${esc(x.memo)}</div>` : ""}
@@ -906,6 +963,9 @@ function renderLedger() {
       ${acct && !x.id.startsWith("tmp") ? `<p class="row"><button class="btn sub small" data-edl="${x.id}">修正</button><button class="btn sub small" data-dell="${x.id}">削除</button></p>` : x.id.startsWith("tmp") ? '<p class="muted">保存中…</p>' : ""}
     </div>`).join("") || '<p class="muted">この年の記録はまだありません。</p>'}`;
 
+  // --- レシート一覧（開いたときだけ写真を読み込む）
+  $("#rclist").ontoggle = (e) => { if (e.target.open === !!state.rcOpen) return; state.rcOpen = e.target.open; if (state.rcOpen) fillReceipts(); };
+  if (state.rcOpen) fillReceipts();
   // --- レシートを送る（だれでも）
   $("#rf").onchange = async (e) => { await addPhotos(receiptDraft, [...e.target.files]); $("#sendr").open = true; render(); };
   document.querySelectorAll("[data-rmr]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); receiptDraft.splice(Number(b.dataset.rmr), 1); render(); }));
@@ -913,7 +973,7 @@ function renderLedger() {
     if (!receiptDraft.length) return toast("レシートの写真を選んでください");
     const body = { images: receiptDraft.map((d) => ({ data: d })), amount: $("#ra").value, memo: $("#rm").value };
     receiptDraft = []; $("#ra").value = $("#rm").value = ""; $("#sendr").open = false;
-    mutate("receipts.add", body).then(() => toast("会計の人に送りました")).catch(ignore);
+    mutate("receipts.add", body).then(() => toast("会計の人に送りました（レシートは下の一覧で見られます）")).catch(ignore);
     toast("送信中…");
   };
   document.querySelectorAll("[data-delr]").forEach((b) => (b.onclick = () => {
@@ -943,7 +1003,7 @@ function renderLedger() {
       entryDraft = []; render(); $("#newl").scrollIntoView({ block: "start" }); $("#la").focus();
     }));
     document.querySelectorAll("[data-dis]").forEach((b) => (b.onclick = () => {
-      const id = b.dataset.dis; mutate("receipts.dismiss", { id }, (d) => (d.receipts.find((r) => r.id === id).status = "done")).catch(ignore);
+      const id = b.dataset.dis; mutate("receipts.dismiss", { id }, (d) => (d.receipts.find((r) => r.id === id).status = "done")).then(() => toast("処理済みにしました（レシート一覧で見られます）")).catch(ignore);
     }));
     document.querySelectorAll("[data-edl]").forEach((b) => (b.onclick = () => {
       const x = ledger.find((y) => y.id === b.dataset.edl); editing = { ...x, amount: String(x.amount), receipt_ids: x.receipt_ids.slice() }; entryDraft = []; render(); $("#newl").scrollIntoView({ block: "start" });

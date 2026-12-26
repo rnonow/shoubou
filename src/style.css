@@ -89,3 +89,10 @@ html{background:#f4f4f5}
 .pxrow>span{flex:1;min-width:0}
 .pxrow .rsvp{flex:0 0 200px;margin:6px 0}
 .pxrow .rsvp button{font-size:15px;padding:9px 0}
+.rcrow{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid #eee}
+.rcrow .thumb{flex:0 0 96px}
+.rcrow>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.rcrow .btn{margin-top:6px}
+.overlay p{margin:8px 12px 0;text-align:center}
+.overlay img{max-height:80vh}
+.thumb{border:1px solid #ddd;flex:none}
