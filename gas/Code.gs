@@ -128,6 +128,7 @@ var MAX_DEVICES = 5;
 // 画面は action='sync' で全データを1回で受け取り、変更系の操作も最新の全データを返す。
 // 読み取りはキャッシュ（CacheService）から返すので、スプレッドシートを毎回読まない。
 var CACHE_KEY = 'snapshot_v6';
+var STAMP_KEY = 'snapshot_stamp'; // 書き込みのたびに変わる印。読んでいる間に書き込みがあったかどうかを見分ける
 
 function api(action, body, token) {
   body = body || {};
@@ -146,6 +147,8 @@ function api(action, body, token) {
   var result;
   try {
     result = mutate_(action, body, token);
+    SpreadsheetApp.flush(); // 書き込みを確定させてから、次の人に順番をゆずる
+    CacheService.getScriptCache().put(STAMP_KEY, Utilities.getUuid(), 21600);
     CacheService.getScriptCache().remove(CACHE_KEY);
   } finally { lock.releaseLock(); }
   var out = sync_(result && result.token || token);
@@ -175,13 +178,15 @@ function load_() {
   var cache = CacheService.getScriptCache();
   var hit = cache.get(CACHE_KEY);
   if (hit) return JSON.parse(hit);
+  var stamp = cache.get(STAMP_KEY);
   var d = {
     members: rows_('members'), events: rows_('events'), rsvps: rows_('rsvps'), dispatches: rows_('dispatches'), notices: rows_('notices'),
     ledger: rows_('ledger'), receipts: rows_('receipts'), dues: rows_('dues'),
     join_code: setting_(1), team_name: setting_(2),
   };
   var json = JSON.stringify(d);
-  if (json.length < 95000) cache.put(CACHE_KEY, json, 21600); // 最大6時間。書き込みがあれば即消す
+  // 読んでいる間に別の書き込みがあったら、この内容は古いかもしれないので覚えない（続けて「受け取った」を押すと「未」に戻って見える原因になる）
+  if (json.length < 95000 && cache.get(STAMP_KEY) === stamp) cache.put(CACHE_KEY, json, 21600); // 最大6時間。書き込みがあれば即消す
   if (d.team_name) cache.put(TEAM_KEY, d.team_name, 21600);
   return d;
 }
@@ -577,4 +582,4 @@ function authorize() {
 }
 
 /** スプレッドシートを手で直接書き換えたあとは、これを実行するとすぐ画面に反映される（放っておいても6時間で反映） */
-function clearCache() { CacheService.getScriptCache().removeAll([CACHE_KEY, TEAM_KEY]); }
+function clearCache() { CacheService.getScriptCache().put(STAMP_KEY, Utilities.getUuid(), 21600); CacheService.getScriptCache().removeAll([CACHE_KEY, TEAM_KEY]); }
