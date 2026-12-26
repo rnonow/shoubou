@@ -21,7 +21,7 @@ var SHEETS = {
 };
 var SHEET_NAMES = { members: '団員', dispatches: '出動記録', events: 'イベント', rsvps: '出欠', notices: 'お知らせ', ledger: '収支簿', receipts: 'レシート', dues: '活動費' };
 var SETTINGS = '設定';
-var ROLES = ['部長', '副部長', '会計']; // 各1人まで
+var ROLES = ['部長', '副部長', '班長', '会計']; // 各1人まで
 
 /** 最初に1回だけ実行する：シートを作る */
 function setup() {
