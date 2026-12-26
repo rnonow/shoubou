@@ -102,6 +102,9 @@ html{background:#f4f4f5}
 .overlay p{margin:8px 12px 0;text-align:center}
 .overlay img{max-height:80vh}
 .thumb{border:1px solid #ddd;flex:none}
+/* ---- 下のタブ：いま開いているものを色付け ---- */
+nav button{border-top:4px solid transparent;color:#555}
+nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 </style>
 <script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?> };</script>
 </head><body>
@@ -389,7 +392,11 @@ function render() {
 function renderInner() {
   $("#nav").hidden = false;
   $("#who").textContent = me().name + (me().is_admin ? "（管理者）" : "");
-  document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === state.tab));
+  document.querySelectorAll("#nav button").forEach((b) => {
+    const on = b.dataset.tab === state.tab;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); // 読み上げ機能にも伝える
+  });
   // 入力途中の内容は書き換えで消えないよう退避して戻す
   const keep = {}; if (!state.noKeep) document.querySelectorAll("#app input, #app textarea, #app select").forEach((i) => { if (i.id) keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
   const open = [...document.querySelectorAll("#app details[open]")].map((d) => d.id);
