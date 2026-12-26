@@ -84,7 +84,8 @@ async function mutate(action, body, optimistic) {
   if (writing++) overlapped = true;
   writeSeq++;
   let d;
-  try { d = await call(action, body); }
+  // 返事が届かないまま待ち続けると、その後の更新も画面に出なくなるので、時間を区切る
+  try { d = await callWithTimeout(action, body, body && body.images && body.images.length ? 240000 : 90000, "保存の返事が届きませんでした"); }
   catch (e) { writing--; toast(e.message); if (!writing) { overlapped = false; sync(); } throw e; }
   finally { busy(-1); }
   writing--;
@@ -130,7 +131,7 @@ function mock(action, b) {
       case "ledger.add": case "ledger.update": {
         const ids = (b.receipt_ids || []).slice();
         saveImgs(b.images).forEach((fid) => { const id = String(++db.seq); db.receipts.push({ id, file_id: fid, sent_by: meId, sent_at: new Date().toISOString(), status: "linked" }); ids.push(id); });
-        const row = { id: b.id || String(++db.seq), date: b.date, type: b.type, account: b.account === "bank" ? "bank" : "cash", member_id: b.type === "income" ? b.member_id || "" : "", amount: Number(b.amount), category: b.category, memo: b.memo, receipt_ids: ids, updated_at: new Date().toISOString(), created_at: db.ledger.find((x) => x.id === b.id)?.created_at || new Date().toISOString() };
+        const row = { id: b.id || b.new_id || String(++db.seq), date: b.date, type: b.type, account: b.account === "bank" ? "bank" : "cash", member_id: b.type === "income" ? b.member_id || "" : "", amount: Number(b.amount), category: b.category, memo: b.memo, receipt_ids: ids, updated_at: new Date().toISOString(), created_at: db.ledger.find((x) => x.id === b.id)?.created_at || new Date().toISOString() };
         db.ledger = db.ledger.filter((x) => x.id !== row.id).concat(row);
         db.receipts.forEach((r) => { if (ids.includes(r.id)) { r.status = "linked"; r.entry_id = row.id; } else if (r.entry_id === row.id) { r.status = "pending"; r.entry_id = ""; } });
         result = { id: row.id }; break; }
@@ -259,7 +260,7 @@ function boot() {
   try { first = CFG.INITIAL ? JSON.parse(CFG.INITIAL) : JSON.parse(safeGet(CACHE_KEY) || "null"); } catch {}
   if (first && first.me) { CFG.INITIAL ? setData(first) : ((state.data = first), render()); }
   if (CFG.BOOT_ERROR) console.warn("server:", CFG.BOOT_ERROR);
-  if (!CFG.INITIAL) sync();
+  sync(); // 画面に埋め込まれたデータが古いこともあるので、必ず最新を取りに行く
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.data) sync(); });
 }
 function showJoin() {
@@ -609,8 +610,8 @@ function shrinkImage(file, max = 1600, quality = 0.8) {
 const fullCache = {};
 const inflight = {};
 /** 時間切れつきでサーバーを呼ぶ（返事がないまま待ち続けない） */
-function callWithTimeout(action, body, ms) {
-  return Promise.race([call(action, body), new Promise((_, ng) => setTimeout(() => ng(new Error("時間切れ")), ms))]);
+function callWithTimeout(action, body, ms, msg = "時間切れ") {
+  return Promise.race([call(action, body), new Promise((_, ng) => setTimeout(() => ng(new Error(msg)), ms))]);
 }
 function photoBox(fid, cap) { return `<span class="thumb" data-fid="${esc(fid)}" data-cap="${esc(cap || "")}"><i>読み込み中…</i><img hidden></span>`; }
 function paint(fid) {
@@ -874,7 +875,7 @@ function renderLedger() {
         <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を現金で受け取ったことになり、その人の欄が緑色の「受領済み」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・銀行振込・別の日のときは「金額など」から。" : ""}<br>毎年1月1日に、全員が「未受領」に戻ります。前の年の記録は消えず、上の「収支」の年を切り替えると見られます。</p>
         ${ds.unknown.length ? `<div class="duewarn"><b>だれの分か決まっていない${DUES}が${ds.unknown.length}件あります</b><div class="muted">団員を選ぶと、その人が「受領済み」になります。</div>
           ${ds.unknown.map((x) => `<div style="margin-top:8px">${esc(x.date)}　${yen(x.amount)}　${esc(x.memo)}${x.id.startsWith("tmp") ? "" : `<select data-duewho="${esc(x.id)}"><option value="">団員を選ぶ</option>${memberOptions()}</select>`}</div>`).join("")}</div>` : ""}` : ""}
-      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow ${r.state}"><div class="spread"><div><b>${label(r.id)}</b>${r.got ? `<div class="muted">${yen(r.got)}　${esc(r.list.map((x) => x.date.slice(5).replace("-", "/")).sort().join("、"))}</div>` : ""}</div><div>${stateTag[r.state]}</div></div>
+      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow ${r.state}"><div class="spread"><div><b>${label(r.id)}</b>${r.got ? `<div class="muted">${yen(r.got)}　${esc(r.list.map((x) => x.date.slice(5).replace("-", "/")).sort().join("、"))}</div>` : ""}${ds.per && r.got > ds.per ? `<div class="exp">1人分より多く記録されています（${r.list.length}件）。二重なら、下の一覧でよぶんな記録を「削除」してください。</div>` : ""}</div><div>${stateTag[r.state]}</div></div>
         ${acct ? `<div class="row">${can && r.state !== "done" ? `<button class="btn small" data-due="${r.id}">受け取った</button>${ds.per ? `<button class="btn sub small" data-due2="${r.id}">金額など</button>` : ""}` : ""}${saving ? '<span class="muted">保存中…</span>' : r.list.length ? `<button class="btn sub small" data-undue="${r.id}">取り消す</button>` : ""}</div>` : ""}</div>`; }).join("")}
     </details>
 
@@ -956,14 +957,23 @@ function renderLedger() {
     }));
     if ($("#lcancel")) $("#lcancel").onclick = () => { const id = editing?.id; editing = null; entryDraft = []; $("#newl").open = false; render(); showEntry(id); };
     const showEntry = (id) => id && document.getElementById("led_" + id)?.scrollIntoView({ block: "center" });
+    const newEntryId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 36).toString(36)).join("");
     const saveEntry = (body, isUpdate) => {
       state.fy = fyOf(body.date);
+      if (!isUpdate && !body.new_id) body.new_id = newEntryId();
       return mutate(isUpdate ? "ledger.update" : "ledger.add", body, (d) => {
         d.ledger = d.ledger || [];
         const row = { id: isUpdate ? body.id : tmpId(), date: body.date, type: body.type, account: body.account, member_id: body.member_id || "", amount: Number(body.amount), category: body.category, memo: body.memo, receipt_ids: body.receipt_ids, updated_at: new Date().toISOString() };
         if (!isUpdate) row.created_at = row.updated_at;
         if (isUpdate) d.ledger = d.ledger.map((x) => (x.id === body.id ? { ...x, ...row } : x)); else d.ledger.push(row);
         d.receipts.forEach((r) => { if (body.receipt_ids.includes(r.id)) r.status = "linked"; else if (isUpdate && r.entry_id === body.id) { r.status = "pending"; r.entry_id = ""; } });
+      }).then((res) => { // 保存した記録が、読み直したデータに正しく入っているか確かめる
+        const id = isUpdate ? body.id : res && res.id, x = state.data.ledger.find((y) => y.id === id);
+        if (!writing && (!x || x.date !== body.date || x.amount !== Number(body.amount))) throw new Error("保存した記録を読み直せませんでした（" + (x ? "日付 " + x.date + "・金額 " + x.amount : "記録が見つかりません") + "）");
+        return res;
+      }).catch((e) => { // 下に小さく出るだけだと気づきにくいので、画面の真ん中に出す
+        dialog(msgHtml("収支を保存できませんでした。\n" + yen(body.amount) + "　" + (body.category || "") + "\n\n理由：" + e.message + "\n\n一覧に出ているか確認して、出ていなければもう一度登録してください。続くときは、この画面の写真を送ってください。"), [[null, "閉じる"]]);
+        throw e;
       });
     };
     $("#lbtn").onclick = () => {
@@ -973,6 +983,7 @@ function renderLedger() {
       const body = { id: editing?.id, date: $("#ld").value, type, account: acc, member_id: type === "income" && $("#lc").value.trim() === DUES ? $("#lmem").value : "", amount, category: $("#lc").value.trim(), memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [], images: entryDraft.map((d) => ({ data: d })) };
       const isUpdate = !!editing?.id;
       const photos = entryDraft.slice();
+      if (!isUpdate) body.new_id = editing?.new_id || newEntryId();
       editing = null; entryDraft = []; $("#newl").open = false;
       saveEntry(body, isUpdate).then(() => toast(isUpdate ? "修正しました" : "記録しました")).catch(() => {
         if (editing || entryDraft.length) return; // 失敗したら、入力した内容を欄に戻す（別の入力を始めていたら戻さない）
@@ -1216,6 +1227,7 @@ function renderMembers() {
     if (!(await askYes(nameOf(id) + " さんを団員から外しますか？"))) return;
     mutate("members.remove", { id }, (d) => (d.members = d.members.filter((m) => m.id !== id))).catch(ignore);
   }));
+  if (CFG.VERSION) $("#app").insertAdjacentHTML("beforeend", `<p class="muted" style="text-align:center">画面の版：${esc(CFG.VERSION)}</p>`);
 }
 
 window.addEventListener("unhandledrejection", (ev) => {

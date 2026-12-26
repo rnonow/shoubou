@@ -90,9 +90,22 @@ function rows_(key) {
   if (n < 1) return [];
   return sh.getRange(2, 1, n, cols.length).getValues().map(function (r, i) {
     var o = { _row: i + 2 };
-    cols.forEach(function (c, j) { o[c] = r[j] === '' ? '' : String(r[j]); });
+    cols.forEach(function (c, j) { o[c] = cell_(c, r[j]); });
     return o;
   });
+}
+/** セルの値を文字列にする。シートを手で直すと日付・時刻が「日付型」に変わることがあるので、元の書き方に戻す */
+function cell_(col, v) {
+  if (v === '' || v == null) return '';
+  if (Object.prototype.toString.call(v) !== '[object Date]') return String(v);
+  if (/_time$/.test(col)) return Utilities.formatDate(v, sheetTz_(), 'HH:mm');
+  return col === 'date' ? Utilities.formatDate(v, sheetTz_(), 'yyyy-MM-dd') : v.toISOString();
+}
+function sheetTz_() { return SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || 'Asia/Tokyo'; }
+/** 手で入れた「2026/1/5」なども 2026-01-05 にそろえる（年ごとの集計から漏れないように） */
+function ymd_(s) {
+  var m = String(s || '').match(/^(\d{4})[\/.\-](\d{1,2})[\/.\-](\d{1,2})/);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) : String(s || '');
 }
 function ensureHeader_(sh, cols) {
   if (sh.getLastColumn() < cols.length) { // 列が増えた後の初回だけ見出しを補う
@@ -103,12 +116,15 @@ function ensureHeader_(sh, cols) {
 function append_(key, obj) {
   var sh = sheet_(key), cols = SHEETS[key];
   ensureHeader_(sh, cols);
-  sh.appendRow(SHEETS[key].map(function (c) { return obj[c] == null ? '' : String(obj[c]); }));
+  // appendRow は「2026-12-26」を日付に変えてしまうことがあるので使わず、文字列の書式にしてから書く
+  var row = sh.getLastRow() + 1;
+  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 50);
+  sh.getRange(row, 1, 1, cols.length).setNumberFormat('@').setValues([cols.map(function (c) { return obj[c] == null ? '' : String(obj[c]); })]);
 }
 function update_(key, row, obj) {
   var cols = SHEETS[key];
   ensureHeader_(sheet_(key), cols);
-  sheet_(key).getRange(row, 1, 1, cols.length).setValues([cols.map(function (c) { return obj[c] == null ? '' : String(obj[c]); })]);
+  sheet_(key).getRange(row, 1, 1, cols.length).setNumberFormat('@').setValues([cols.map(function (c) { return obj[c] == null ? '' : String(obj[c]); })]);
 }
 function deleteWhere_(key, pred) {
   var sh = sheet_(key), list = rows_(key);
@@ -127,7 +143,7 @@ var MAX_DEVICES = 5;
 // ---------- 画面から呼ばれる入口 ----------
 // 画面は action='sync' で全データを1回で受け取り、変更系の操作も最新の全データを返す。
 // 読み取りはキャッシュ（CacheService）から返すので、スプレッドシートを毎回読まない。
-var CACHE_KEY = 'snapshot_v6';
+var CACHE_KEY = 'snapshot_v7';
 var STAMP_KEY = 'snapshot_stamp'; // 書き込みのたびに変わる印。読んでいる間に書き込みがあったかどうかを見分ける
 
 function api(action, body, token) {
@@ -151,7 +167,8 @@ function api(action, body, token) {
     CacheService.getScriptCache().put(STAMP_KEY, Utilities.getUuid(), 21600);
     CacheService.getScriptCache().remove(CACHE_KEY);
   } finally { lock.releaseLock(); }
-  var out = sync_(result && result.token || token);
+  // 書き込んだ直後は、消したはずの古いキャッシュが返ることがあるので、必ずシートを読み直して返す
+  var out = sync_(result && result.token || token, load_(true));
   out.result = result;
   return out;
 }
@@ -173,10 +190,10 @@ function cachedSnapshot_() {
   return hit ? JSON.parse(hit) : null;
 }
 
-/** スプレッドシート全体を読み込む（キャッシュがあればそれを使う） */
-function load_() {
+/** スプレッドシート全体を読み込む（キャッシュがあればそれを使う。fresh なら必ずシートを読む） */
+function load_(fresh) {
   var cache = CacheService.getScriptCache();
-  var hit = cache.get(CACHE_KEY);
+  var hit = fresh ? null : cache.get(CACHE_KEY);
   if (hit) return JSON.parse(hit);
   var stamp = cache.get(STAMP_KEY);
   var d = {
@@ -186,7 +203,10 @@ function load_() {
   };
   var json = JSON.stringify(d);
   // 読んでいる間に別の書き込みがあったら、この内容は古いかもしれないので覚えない（続けて「受け取った」を押すと「未」に戻って見える原因になる）
-  if (json.length < 95000 && cache.get(STAMP_KEY) === stamp) cache.put(CACHE_KEY, json, 21600); // 最大6時間。書き込みがあれば即消す
+  // 覚えられるのは100KBまで（日本語は1文字3バイト）。入りきらなくてもエラーにせず、毎回シートから読む
+  try {
+    if (Utilities.newBlob(json).getBytes().length < 95000 && cache.get(STAMP_KEY) === stamp) cache.put(CACHE_KEY, json, 21600); // 最大6時間。書き込みがあれば即消す
+  } catch (e) { Logger.log('キャッシュに入りませんでした：' + e); }
   if (d.team_name) cache.put(TEAM_KEY, d.team_name, 21600);
   return d;
 }
@@ -215,7 +235,7 @@ function sync_(token, snap) {
                created_at: n.created_at };
     }),
     ledger: (d.ledger || []).map(function (x) {
-      return { id: x.id, date: x.date, type: x.type, amount: Number(x.amount) || 0, category: x.category, memo: x.memo,
+      return { id: x.id, date: ymd_(x.date), type: x.type, amount: Number(x.amount) || 0, category: x.category, memo: x.memo,
                receipt_ids: x.receipt_ids ? x.receipt_ids.split(',') : [], created_by: x.created_by, updated_at: x.updated_at || x.created_at, created_at: x.created_at,
                account: x.account === 'bank' ? 'bank' : 'cash', member_id: x.member_id || '' };
     }),
@@ -394,7 +414,9 @@ function mutate_(action, b, token) {
     case 'ledger.add':
     case 'ledger.update':
       requireAccount_(me, members);
-      var entry = action === 'ledger.update' ? rows_('ledger').filter(function (x) { return x.id === b.id; })[0] : null;
+      // 新しい記録の番号は画面側で決める。返事が届かず送り直しても、同じ番号なら二重に登録されない
+      var newId = /^[0-9a-z]{8,20}$/.test(b.new_id || '') ? b.new_id : '', eid = action === 'ledger.update' ? b.id : newId;
+      var entry = eid ? rows_('ledger').filter(function (x) { return x.id === eid; })[0] : null;
       if (action === 'ledger.update' && !entry) fail_('収支の行が見つかりません。');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) fail_('日付を入れてください。');
       if (['income', 'expense', 'transfer'].indexOf(b.type) < 0) fail_('収入・支出・移動のどれかを選んでください。');
@@ -407,7 +429,7 @@ function mutate_(action, b, token) {
         var rc = { id: newId_(), file_id: fid, amount: '', memo: '', sent_by: me.id, sent_at: now_(), status: 'linked', entry_id: '' };
         append_('receipts', rc); recs.push(rc); keep.push(rc.id);
       });
-      var e2 = entry || { id: newId_(), created_by: me.id, created_at: now_() };
+      var e2 = entry || { id: newId || newId_(), created_by: me.id, created_at: now_() };
       var before = entry && entry.receipt_ids ? entry.receipt_ids.split(',') : [];
       e2.date = b.date; e2.type = b.type; e2.amount = String(amount); e2.category = b.category || ''; e2.memo = b.memo || '';
       e2.account = b.account === 'bank' ? 'bank' : 'cash';
