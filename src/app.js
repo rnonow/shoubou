@@ -39,14 +39,17 @@ function setData(d) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch {}
   render();
 }
+// 続けて操作したとき、先に返ってきた「古い全データ」で画面が巻き戻らないようにするための数
+let writing = 0, writeSeq = 0, overlapped = false; // 送信中の変更の数／変更の通し番号／送信が重なったか
 async function sync() {
+  const seq = writeSeq;
   busy(1);
   try {
     const d = await callWithTimeout("sync", {}, 45000);
     if (!d.me) { // 登録が消された・無効になった
       setToken(""); try { localStorage.removeItem(CACHE_KEY); } catch {} state.data = null; $("#nav").hidden = true; return showJoin();
     }
-    setData(d);
+    if (!state.data || (!writing && seq === writeSeq)) setData(d); // 読んでいる間に変更があれば、その変更の返事のほうが新しい
   } catch (e) {
     if (!state.data) showError(e.message); // 何も表示できていないときは、止まったままにせず理由を出す
     else toast("更新できませんでした：" + e.message);
@@ -69,9 +72,18 @@ async function mutate(action, body, optimistic) {
     optimistic(draft); state.data = draft; render();
   }
   busy(1);
-  try { const d = await call(action, body); setData(d); return d.result; }
-  catch (e) { toast(e.message); sync(); throw e; }
+  if (writing++) overlapped = true;
+  writeSeq++;
+  let d;
+  try { d = await call(action, body); }
+  catch (e) { writing--; toast(e.message); if (!writing) { overlapped = false; sync(); } throw e; }
   finally { busy(-1); }
+  writing--;
+  if (!writing) { // 全部送り終えてから画面を最新にする（重なったときは、返事の順番が前後するので読み直す）
+    const again = overlapped; overlapped = false;
+    if (again) await sync(); else setData(d);
+  }
+  return d.result;
 }
 
 // ---------- お試しモード用の偽サーバー（localStorage） ----------
@@ -159,6 +171,30 @@ function seed() {
 
 // ---------- 共通 ----------
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2500); }
+// アプリの中に出す確認画面。iPhone の Safari などでは、標準の確認・入力の小窓が出ないことがあるので使わない。
+// 押したボタンの値（やめたら null）を返す。read(box, 値) があれば、その返り値を結果にする（undefined なら閉じずに待つ）
+function dialog(html, buttons, read) {
+  return new Promise((done) => {
+    const box = document.createElement("div");
+    box.className = "dlg"; box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true");
+    box.innerHTML = `<div class="dlgin">${html}<div class="dlgbtn">${buttons.map(([v, l, c], i) => `<button class="btn ${c || ""}" data-i="${i}">${esc(l)}</button>`).join("")}</div></div>`;
+    const close = (v) => { box.remove(); done(v); };
+    box.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => {
+      let v = buttons[Number(b.dataset.i)][0];
+      if (v !== null && read) { v = read(box, v); if (v === undefined) return; }
+      close(v);
+    }));
+    box.onclick = (e) => { if (e.target === box) close(null); };
+    box.onkeydown = (e) => { if (e.key === "Escape") close(null); };
+    document.body.appendChild(box);
+    (box.querySelector("input,textarea") || box.querySelector("[data-i]")).focus();
+  });
+}
+const msgHtml = (t) => `<p class="dlgmsg">${esc(t)}</p>`;
+const askYes = async (text, ok = "はい", ng = "やめる") => (await dialog(msgHtml(text), [[null, ng, "sub"], [true, ok]])) === true;
+const askText = (text, value = "") => dialog(`${msgHtml(text)}<input id="dlgv" value="${esc(value)}">`, [[null, "やめる", "sub"], ["ok", "決定"]], (box) => box.querySelector("#dlgv").value);
+/** 入力された金額を数字だけにする。金額として正しくなければ null */
+const readYen = (v) => { const a = String(v).normalize("NFKC").replace(/[,円¥\s]/g, ""); return /^\d+$/.test(a) && Number(a) > 0 ? a : null; };
 const fmtDate = (iso) => new Date(iso).toLocaleString("ja-JP", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
 const hm = (iso) => new Date(iso).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
 /** イベントの日時表示：12/7(月) 19:00〜22:00（日をまたぐと「翌」） */
@@ -411,7 +447,7 @@ function renderEvents() {
     state.past = false;
     const p = mutate("events.add", body, (d) => d.events.push({ id: tmpId(), ...body, created_by: d.me.id, rsvps: [] }));
     p.catch(ignore);
-    if (confirm("作成しました。LINEのグループに出欠の呼びかけを送りますか？")) { const r = await p; share(r.id); }
+    if (await askYes("作成しました。LINEのグループに出欠の呼びかけを送りますか？", "送る", "送らない")) { const r = await p; share(r.id); }
   };
   const answer = (id, patch) => {
     const e = state.data.events.find((x) => x.id === id); const mine = myAns(e) || {};
@@ -428,8 +464,8 @@ function renderEvents() {
     answer(id, { status: b.dataset.s, comment: document.getElementById("cm" + id).value });
   }));
   document.querySelectorAll("[data-cm]").forEach((i) => (i.onchange = () => answer(i.dataset.cm, { comment: i.value })));
-  document.querySelectorAll("[data-del-ev]").forEach((b) => (b.onclick = () => {
-    if (!confirm("このイベントを削除しますか？")) return;
+  document.querySelectorAll("[data-del-ev]").forEach((b) => (b.onclick = async () => {
+    if (!(await askYes("このイベントを削除しますか？"))) return;
     const id = b.dataset.delEv;
     mutate("events.delete", { id }, (d) => (d.events = d.events.filter((x) => x.id !== id))).catch(ignore);
   }));
@@ -452,7 +488,7 @@ async function share(eventId) {
     window.open("https://line.me/R/share?text=" + encodeURIComponent(text), "_blank");
   } else {
     try { await navigator.clipboard.writeText(text); toast("呼びかけ文をコピーしました。LINEのグループに貼り付けてください"); }
-    catch { prompt("この文面をコピーしてLINEに貼り付けてください", text); }
+    catch { await dialog(`${msgHtml("この文面をコピーしてLINEに貼り付けてください")}<textarea rows="8" readonly>${esc(text)}</textarea>`, [[null, "閉じる"]]); }
   }
 }
 
@@ -526,8 +562,8 @@ function renderDispatches() {
       }).then(() => toast("出動した人を直しました")).catch(ignore);
     };
   }
-  document.querySelectorAll("[data-del-d]").forEach((b) => (b.onclick = () => {
-    if (!confirm("この記録を削除しますか？")) return;
+  document.querySelectorAll("[data-del-d]").forEach((b) => (b.onclick = async () => {
+    if (!(await askYes("この記録を削除しますか？"))) return;
     const id = b.dataset.delD;
     mutate("dispatches.delete", { id }, (d) => (d.dispatches = d.dispatches.filter((x) => x.id !== id))).catch(ignore);
   }));
@@ -637,8 +673,8 @@ function renderNotices() {
     mutate("notices.add", body, (d) => { d.notices = d.notices || []; d.notices.push({ id: tmpId(), title, body: body.body, image_ids: previews, created_by: d.me.id, created_at: new Date().toISOString() }); })
       .then(() => toast("投稿しました")).catch(ignore);
   };
-  document.querySelectorAll("[data-del-n]").forEach((b) => (b.onclick = () => {
-    if (!confirm("このお知らせを削除しますか？（写真も削除されます）")) return;
+  document.querySelectorAll("[data-del-n]").forEach((b) => (b.onclick = async () => {
+    if (!(await askYes("このお知らせを削除しますか？（写真も削除されます）"))) return;
     const id = b.dataset.delN;
     mutate("notices.delete", { id }, (d) => (d.notices = d.notices.filter((x) => x.id !== id))).catch(ignore);
   }));
@@ -677,8 +713,11 @@ function duesStatus(fy) {
     const list = paid[id] || [], got = list.reduce((s, x) => s + x.amount, 0);
     return { id, list, got, state: !got ? "none" : per && got < per ? "part" : "done" };
   });
-  return { per, rows, got: rows.reduce((s, r) => s + r.got, 0), done: rows.filter((r) => r.state === "done").length, count: D.members.length };
+  // 収支の記録から入れたなどで、だれの分か決まっていない活動費（どの団員も「済」にならないので知らせる）
+  const unknown = (D.ledger || []).filter((x) => x.type === "income" && !x.member_id && x.category.trim() === DUES && fyOf(x.date) === fy);
+  return { per, unknown, rows, got: rows.reduce((s, r) => s + r.got, 0), done: rows.filter((r) => r.state === "done").length, count: D.members.length };
 }
+const memberOptions = () => state.data.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
 let receiptDraft = [];   // 団員がこれから送るレシート写真
 let entryDraft = [];     // 会計が収支の行に直接付ける写真
 let editing = null;      // 修正中の行 { id?, receipt_ids: [] }
@@ -808,9 +847,11 @@ function renderLedger() {
     <details class="card" id="dues"><summary>👥 ${DUES}の集金（${state.fy}年）　${ds.per ? `${ds.done}/${ds.count}人 済` : "金額未設定"}</summary>
       <p>1人あたり <b>${ds.per ? yen(ds.per) : "未設定"}</b>　集まった額 <b>${yen(ds.got)}</b>${ds.per ? `（予定 ${yen(ds.per * ds.count)}）` : ""}</p>
       ${acct ? `<div class="row"><input id="duea" data-keep="no" inputmode="numeric" placeholder="1人あたりの金額（例：5000）" value="${ds.per || ""}" style="flex:1"><button class="btn sub small" id="dueset">${ds.per ? "変更" : "決める"}</button></div>
-        <p class="muted">「受け取った」を押すと、収入（項目：${DUES}・現金）として収支簿に記録されます。銀行振込のときは記録したあと「修正」で銀行にしてください。</p>` : ""}
-      <table>${ds.rows.map((r) => `<tr><td>${label(r.id)}</td><td>${stateTag[r.state]}</td><td class="n">${r.got ? yen(r.got) : ""}</td>
-        <td class="n">${acct && r.state !== "done" && D.members.some((m) => m.id === r.id) ? `<button class="btn small" data-due="${r.id}">受け取った</button>` : ""}${acct && r.list.length ? ` <button class="btn sub small" data-undue="${r.id}">取り消す</button>` : ""}</td></tr>`).join("")}</table>
+        <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を現金で受け取ったことになり、すぐ「済」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・銀行振込・別の日のときは「金額など」から。" : ""}</p>
+        ${ds.unknown.length ? `<div class="duewarn"><b>だれの分か決まっていない${DUES}が${ds.unknown.length}件あります</b><div class="muted">団員を選ぶと、その人が「済」になります。</div>
+          ${ds.unknown.map((x) => `<div style="margin-top:8px">${esc(x.date)}　${yen(x.amount)}　${esc(x.memo)}${x.id.startsWith("tmp") ? "" : `<select data-duewho="${esc(x.id)}"><option value="">団員を選ぶ</option>${memberOptions()}</select>`}</div>`).join("")}</div>` : ""}` : ""}
+      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow"><div class="spread"><div>${label(r.id)}</div><div>${r.got ? yen(r.got) + " " : ""}${stateTag[r.state]}</div></div>
+        ${acct ? `<div class="row">${can && r.state !== "done" ? `<button class="btn small" data-due="${r.id}">受け取った</button>${ds.per ? `<button class="btn sub small" data-due2="${r.id}">金額など</button>` : ""}` : ""}${saving ? '<span class="muted">保存中…</span>' : r.list.length ? `<button class="btn sub small" data-undue="${r.id}">取り消す</button>` : ""}</div>` : ""}</div>`; }).join("")}
     </details>
 
     ${acct ? `<div class="card"><h3>📄 ${state.fy}年のまとめを出力</h3>
@@ -840,8 +881,8 @@ function renderLedger() {
     mutate("receipts.add", body).then(() => toast("会計の人に送りました（レシートは下の一覧で見られます）")).catch(ignore);
     toast("送信中…");
   };
-  document.querySelectorAll("[data-delr]").forEach((b) => (b.onclick = () => {
-    if (!confirm("このレシートを取り消しますか？")) return;
+  document.querySelectorAll("[data-delr]").forEach((b) => (b.onclick = async () => {
+    if (!(await askYes("このレシートを取り消しますか？"))) return;
     const id = b.dataset.delr; mutate("receipts.delete", { id }, (d) => (d.receipts = d.receipts.filter((r) => r.id !== id))).catch(ignore);
   }));
   $("#fy").onchange = (e) => { state.fy = Number(e.target.value); render(); };
@@ -873,8 +914,8 @@ function renderLedger() {
       const x = ledger.find((y) => y.id === b.dataset.edl); editing = { ...x, amount: String(x.amount), receipt_ids: x.receipt_ids.slice() }; entryDraft = []; render(); $("#newl").scrollIntoView({ block: "start" });
     }));
     const delEntry = (id) => mutate("ledger.delete", { id }, (d) => { d.ledger = d.ledger.filter((x) => x.id !== id); d.receipts.forEach((r) => { if (r.entry_id === id) { r.status = "pending"; r.entry_id = ""; } }); }).catch(ignore);
-    document.querySelectorAll("[data-dell]").forEach((b) => (b.onclick = () => {
-      if (!confirm("この収支を削除しますか？（付いていたレシートは「未処理」に戻ります）")) return;
+    document.querySelectorAll("[data-dell]").forEach((b) => (b.onclick = async () => {
+      if (!(await askYes("この収支を削除しますか？（付いていたレシートは「未処理」に戻ります）"))) return;
       delEntry(b.dataset.dell);
     }));
     if ($("#lcancel")) $("#lcancel").onclick = () => { editing = null; entryDraft = []; $("#newl").open = false; render(); };
@@ -888,8 +929,8 @@ function renderLedger() {
       });
     };
     $("#lbtn").onclick = () => {
-      const amount = $("#la").value.normalize("NFKC").replace(/[,円¥\s]/g, "");
-      if (!/^\d+$/.test(amount) || Number(amount) <= 0) return toast("金額を数字で入れてください");
+      const amount = readYen($("#la").value);
+      if (!amount) return toast("金額を数字で入れてください");
       const body = { id: editing?.id, date: $("#ld").value, type, account: acc, member_id: type === "income" ? editing?.member_id || "" : "", amount, category: $("#lc").value, memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [], images: entryDraft.map((d) => ({ data: d })) };
       const isUpdate = !!editing?.id;
       editing = null; entryDraft = []; $("#newl").open = false;
@@ -897,26 +938,47 @@ function renderLedger() {
     };
     // --- 活動費の集金
     $("#dueset").onclick = () => {
-      const amount = $("#duea").value.normalize("NFKC").replace(/[,円¥\s]/g, "");
-      if (!/^\d+$/.test(amount) || Number(amount) <= 0) return toast("金額を数字で入れてください");
+      const amount = readYen($("#duea").value);
+      if (!amount) return toast("金額を数字で入れてください");
       const fy = state.fy;
       mutate("dues.set", { fy, amount }, (d) => { d.dues = (d.dues || []).filter((x) => x.fy !== fy).concat({ fy, amount: Number(amount) }); }).then(() => toast(DUES + "を " + yen(amount) + " にしました")).catch(ignore);
     };
+    /** 受け取った活動費を収入として記録する（画面はすぐ「済」になる） */
+    const receiveDues = (id, { amount, account, date }) => {
+      const wait = saveEntry({ date, type: "income", account, member_id: id, amount, category: DUES, memo: nameOf(id) + "さん", receipt_ids: [], images: [] }, false);
+      $("#dues").open = true;
+      wait.then(() => { const r = duesStatus(fyOf(date)).rows.find((x) => x.id === id); toast(nameOf(id) + "さん：" + yen(amount) + (r && r.state === "part" ? "を記録しました（あと" + yen(ds.per - r.got) + "）" : "を受け取り、済にしました")); }).catch(ignore);
+    };
+    const today = new Date().toLocaleDateString("sv-SE");
+    const dueDate = fyOf(today) === state.fy ? today : state.fy + "-01-01"; // 選んでいる年の中の日付にする
+    const restOf = (id) => (ds.per ? Math.max(0, ds.per - ds.rows.find((r) => r.id === id).got) : 0);
+    /** 金額・現金か銀行か・日付を決めて受け取る */
+    const receiveDetail = async (id) => {
+      const fy = state.fy;
+      const v = await dialog(`<h3>${label(id)}さんの${DUES}</h3><label>受け取った金額（円）</label><input id="dva" inputmode="numeric" value="${restOf(id) || ""}">
+        <label>お金の場所</label><select id="dvc"><option value="cash">現金（手元）</option><option value="bank">銀行（振込）</option></select>
+        <label>受け取った日</label><input type="date" id="dvd" value="${dueDate}" min="${fy}-01-01" max="${fy}-12-31">`, [[null, "やめる", "sub"], ["ok", "記録する"]], (box) => {
+        const amount = readYen(box.querySelector("#dva").value), date = box.querySelector("#dvd").value;
+        if (!amount) return void toast("金額を数字で入れてください");
+        if (!date || fyOf(date) !== fy) return void toast(fy + "年の日付を入れてください");
+        return { amount, account: box.querySelector("#dvc").value, date };
+      });
+      if (v) receiveDues(id, v);
+    };
     document.querySelectorAll("[data-due]").forEach((b) => (b.onclick = () => {
-      const id = b.dataset.due, row = ds.rows.find((r) => r.id === id), rest = ds.per ? ds.per - row.got : 0;
-      const input = prompt(nameOf(id) + "さんから受け取った金額（円）", rest > 0 ? String(rest) : "");
-      if (input == null) return;
-      const amount = input.normalize("NFKC").replace(/[,円¥\s]/g, "");
-      if (!/^\d+$/.test(amount) || Number(amount) <= 0) return toast("金額を数字で入れてください");
-      const today = new Date().toLocaleDateString("sv-SE");
-      const date = fyOf(today) === state.fy ? today : state.fy + "-01-01"; // 選んでいる年の中の日付にする
-      saveEntry({ date, type: "income", account: "cash", member_id: id, amount, category: DUES, memo: nameOf(id) + "さん", receipt_ids: [], images: [] }, false)
-        .then(() => toast(nameOf(id) + "さんの" + DUES + "を記録しました")).catch(ignore);
+      const id = b.dataset.due, rest = restOf(id);
+      if (rest) receiveDues(id, { amount: String(rest), account: "cash", date: dueDate }); else receiveDetail(id);
+    }));
+    document.querySelectorAll("[data-due2]").forEach((b) => (b.onclick = () => receiveDetail(b.dataset.due2)));
+    // だれの分か決まっていない活動費に、団員を付ける
+    document.querySelectorAll("[data-duewho]").forEach((s) => (s.onchange = () => {
+      const x = state.data.ledger.find((y) => y.id === s.dataset.duewho), id = s.value; if (!x || !id) return;
+      saveEntry({ ...x, member_id: id, amount: String(x.amount), images: [] }, true).then(() => toast(nameOf(id) + "さんの" + DUES + "にしました")).catch(ignore);
       $("#dues").open = true;
     }));
-    document.querySelectorAll("[data-undue]").forEach((b) => (b.onclick = () => {
+    document.querySelectorAll("[data-undue]").forEach((b) => (b.onclick = async () => {
       const row = ds.rows.find((r) => r.id === b.dataset.undue);
-      if (!confirm(nameOf(row.id) + "さんの" + DUES + "の記録（" + row.list.length + "件・" + yen(row.got) + "）を収支簿から消しますか？")) return;
+      if (!(await askYes(nameOf(row.id) + "さんの" + DUES + "の記録（" + row.list.length + "件・" + yen(row.got) + "）を収支簿から消しますか？"))) return;
       row.list.forEach((x) => delEntry(x.id));
     }));
   }
@@ -1076,8 +1138,8 @@ function renderMembers() {
       toast((r.added.length ? r.added.length + "人を登録しました" : "") + (r.skipped.length ? (r.added.length ? "。" : "") + "すでにいる名前：" + r.skipped.join("、") : ""));
     } catch { if ($("#an")) { $("#an").value = text; $("#addm").open = true; } } // 失敗したら入力した名前を戻す
   };
-  document.querySelectorAll("[data-ren]").forEach((b) => (b.onclick = () => {
-    const id = b.dataset.ren, name = (prompt("新しい名前", nameOf(id)) || "").trim();
+  document.querySelectorAll("[data-ren]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.ren, name = ((await askText("新しい名前", nameOf(id))) || "").trim();
     if (!name || name === nameOf(id)) return;
     mutate("members.rename", { id, name }, (d) => (d.members.find((m) => m.id === id).name = name)).then(() => toast("変更しました")).catch(ignore);
   }));
@@ -1095,9 +1157,9 @@ function renderMembers() {
       if (m.id === d.me.id) d.me.role = m.role;
     })).then(() => toast(id ? `${nameOf(id)} さんを${role}にしました` : `${role}を空席にしました`)).catch(ignore);
   }));
-  if (me().is_admin) $("#tbtn").onclick = () => {
+  if (me().is_admin) $("#tbtn").onclick = async () => {
     const id = $("#tsel").value; if (!id) return toast("次の管理者を選んでください");
-    if (!confirm(`${nameOf(id)} さんに管理者を引き継ぎます。\nあなたは一般の団員になり、管理者の画面は見えなくなります。よろしいですか？`)) return;
+    if (!(await askYes(`${nameOf(id)} さんに管理者を引き継ぎます。\nあなたは一般の団員になり、管理者の画面は見えなくなります。よろしいですか？`))) return;
     mutate("members.transferAdmin", { id }, (d) => { d.members.forEach((m) => { if (m.id === id) m.is_admin = true; if (m.id === d.me.id) m.is_admin = false; }); d.me.is_admin = false; })
       .then(() => toast(`${nameOf(id)} さんに引き継ぎました`)).catch(ignore);
   };
@@ -1105,9 +1167,9 @@ function renderMembers() {
     const id = b.dataset.adm, v = !!b.dataset.v;
     mutate("members.setAdmin", { id, is_admin: v }, (d) => (d.members.find((m) => m.id === id).is_admin = v)).catch(ignore);
   }));
-  document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => {
+  document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => {
     const id = b.dataset.rm;
-    if (!confirm(nameOf(id) + " さんを団員から外しますか？")) return;
+    if (!(await askYes(nameOf(id) + " さんを団員から外しますか？"))) return;
     mutate("members.remove", { id }, (d) => (d.members = d.members.filter((m) => m.id !== id))).catch(ignore);
   }));
 }
