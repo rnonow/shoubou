@@ -102,6 +102,7 @@ html{background:#f4f4f5}
 .overlay p{margin:8px 12px 0;text-align:center}
 .overlay img{max-height:80vh}
 .thumb{border:1px solid #ddd;flex:none}
+#newl,#ledlist{scroll-margin-top:64px}
 .dlg{position:fixed;inset:0;background:#0008;z-index:15;display:flex;align-items:center;justify-content:center;padding:16px}
 .dlgin{background:#fff;border-radius:12px;padding:18px;width:100%;max-width:420px;max-height:90vh;overflow:auto}
 .dlgmsg{margin:0 0 8px;white-space:pre-line;overflow-wrap:anywhere}
@@ -269,7 +270,7 @@ function mock(action, b) {
       case "ledger.add": case "ledger.update": {
         const ids = (b.receipt_ids || []).slice();
         saveImgs(b.images).forEach((fid) => { const id = String(++db.seq); db.receipts.push({ id, file_id: fid, sent_by: meId, sent_at: new Date().toISOString(), status: "linked" }); ids.push(id); });
-        const row = { id: b.id || String(++db.seq), date: b.date, type: b.type, account: b.account === "bank" ? "bank" : "cash", member_id: b.type === "income" ? b.member_id || "" : "", amount: Number(b.amount), category: b.category, memo: b.memo, receipt_ids: ids, updated_at: new Date().toISOString() };
+        const row = { id: b.id || String(++db.seq), date: b.date, type: b.type, account: b.account === "bank" ? "bank" : "cash", member_id: b.type === "income" ? b.member_id || "" : "", amount: Number(b.amount), category: b.category, memo: b.memo, receipt_ids: ids, updated_at: new Date().toISOString(), created_at: db.ledger.find((x) => x.id === b.id)?.created_at || new Date().toISOString() };
         db.ledger = db.ledger.filter((x) => x.id !== row.id).concat(row);
         db.receipts.forEach((r) => { if (ids.includes(r.id)) { r.status = "linked"; r.entry_id = row.id; } else if (r.entry_id === row.id) { r.status = "pending"; r.entry_id = ""; } });
         result = { id: row.id }; break; }
@@ -854,7 +855,8 @@ const balances = (list) => list.reduce((s, x) => { const m = moves(x); s.cash +=
 const typeName = (x) => (x.type === "income" ? "収入" : x.type === "expense" ? "支出" : accOf(x) === "bank" ? "引き出し" : "預け入れ");
 const placeName = (x) => (x.type === "transfer" ? (accOf(x) === "bank" ? "銀行→現金" : "現金→銀行") : ACCOUNTS[accOf(x)]);
 const sumType = (list, t) => list.filter((x) => x.type === t).reduce((s, x) => s + x.amount, 0);
-const byDateAsc = (a, b) => (a.date + (a.updated_at || "")).localeCompare(b.date + (b.updated_at || ""));
+// 日付順。同じ日の中は登録した順（修正しても順番が変わらないように、更新日時は使わない）
+const byDateAsc = (a, b) => (a.date + (a.created_at || a.updated_at || "")).localeCompare(b.date + (b.created_at || b.updated_at || ""));
 
 function duesStatus(fy) {
   const D = state.data, per = ((D.dues || []).find((x) => x.fy === fy) || {}).amount || 0;
@@ -923,7 +925,7 @@ function fillReceipts() {
 }
 function renderLedger() {
   const D = state.data, acct = !!D.can_account || DEMO;
-  const ledger = (D.ledger || []).slice().sort((a, b) => (b.date + b.updated_at).localeCompare(a.date + a.updated_at));
+  const ledger = (D.ledger || []).slice().sort((a, b) => byDateAsc(b, a));
   const receipts = D.receipts || [];
   const bal = balances(ledger), balance = bal.cash + bal.bank;
   const nowFy = fyOf(new Date().toLocaleDateString("sv-SE"));
@@ -946,11 +948,30 @@ function renderLedger() {
   const edType = ed?.type || "expense", edAcc = ed?.account === "bank" ? "bank" : "cash";
   const accButtons = (type, acc) => (type === "transfer" ? [["cash", "現金→銀行（預け入れ）"], ["bank", "銀行→現金（引き出し）"]] : [["cash", "💴 現金（手元）"], ["bank", "🏦 銀行"]])
     .map(([v, l]) => `<button class="maybe ${acc === v ? "on" : ""}" data-a="${v}">${l}</button>`).join("");
+  // 修正中の行が一覧に出ていれば、その場所に入力欄を出す（出ていなければ上の「収支を記録」の場所）
+  const edInList = acct && !!ed?.id && inFy.some((x) => x.id === ed.id);
+  const payers = D.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => m.id);
+  if (ed?.member_id && !payers.includes(ed.member_id)) payers.push(ed.member_id); // 退団した人の分も残す
+  const formHtml = () => `<details class="card" id="newl" ${ed ? "open" : ""}><summary>${ed && ed.id ? "✏️ 収支を修正" : "＋ 収支を記録（会計）"}</summary>
+      <label>日付</label><input type="date" id="ld" data-keep="no" value="${esc(ed?.date || new Date().toLocaleDateString("sv-SE"))}">
+      <div class="rsvp" id="ltype">${[["income", "収入", "yes"], ["expense", "支出", "no"], ["transfer", "移動", "maybe"]].map(([v, l, c]) => `<button class="${c} ${edType === v ? "on" : ""}" data-t="${v}">${l}</button>`).join("")}</div>
+      <label id="lacclabel">${edType === "transfer" ? "移動の向き（銀行への預け入れ・銀行からの引き出し）" : "お金の場所"}</label>
+      <div class="rsvp" id="lacc">${accButtons(edType, edAcc)}</div>
+      <label>金額（円）</label><input id="la" data-keep="no" inputmode="numeric" value="${esc(ed?.amount || "")}">
+      <label>項目</label><input id="lc" data-keep="no" list="cats" value="${esc(ed?.category || "")}" placeholder="例：消耗品"><datalist id="cats">${CATEGORIES.map((c) => `<option value="${c}">`).join("")}</datalist>
+      <div id="lmemwrap" ${edType === "income" && ed?.category === DUES ? "" : "hidden"}><label>だれの${DUES}か（集金の「済」に数えます）</label><select id="lmem" data-keep="no"><option value="">選ばない</option>${payers.map((id) => `<option value="${esc(id)}" ${ed?.member_id === id ? "selected" : ""}>${esc(nameOf(id))}</option>`).join("")}</select></div>
+      <label>内容</label><input id="lm" data-keep="no" value="${esc(ed?.memo || "")}" placeholder="例：夜警用の電池">
+      <label>レシート</label>
+      <div class="thumbs">${(ed?.receipt_ids || []).map((id) => { const r = rcpById(id); return r ? `<span class="thumb" data-fid="${esc(r.file_id)}"><i>読み込み中…</i><img hidden><button data-unlink="${id}">×</button></span>` : ""; }).join("")}
+        ${entryDraft.map((d, i) => `<span class="thumb"><img src="${d}"><button data-rme="${i}">×</button></span>`).join("")}</div>
+      <input type="file" id="lf" accept="image/&#42;" multiple data-keep="no">
+      <p class="row"><button class="btn" id="lbtn">${ed && ed.id ? "修正を保存" : "記録する"}</button>${ed ? `<button class="btn sub" id="lcancel">やめる</button>` : ""}</p></details>`;
   const stateTag = { done: '<span class="tag yes">済</span>', part: '<span class="tag maybe">一部</span>', none: '<span class="tag none">未</span>' };
   $("#app").innerHTML = `
     <div class="card"><div class="muted">現在の残高</div><div class="big ${balance < 0 ? "neg" : ""}">${yen(balance)}</div>
       <table style="margin:4px 0 6px"><tr><td>💴 現金（手元の財布）</td><td class="n ${bal.cash < 0 ? "exp" : ""}">${yen(bal.cash)}</td></tr><tr><td>🏦 銀行</td><td class="n ${bal.bank < 0 ? "exp" : ""}">${yen(bal.bank)}</td></tr></table>
-      <div class="muted">会計：${treasurer ? label(treasurer) : "（未設定。管理者が団員タブの「役職」で決めてください。決まるまでは管理者が記録できます）"}</div></div>
+      <div class="muted">会計：${treasurer ? label(treasurer) : "（未設定。管理者が団員タブの「役職」で決めてください。決まるまでは管理者が記録できます）"}</div>
+      ${inFy.length ? `<p><button class="btn sub small" id="golist">📋 記録を見る${acct ? "・修正する" : ""}</button></p>` : ""}</div>
 
     <details class="card" id="sendr"><summary>📷 レシートを送る（だれでも）</summary>
       <p class="muted">立て替えたときなどに、レシートの写真を会計の人に送れます。</p>
@@ -967,20 +988,7 @@ function renderLedger() {
         <div style="display:flex;flex-direction:column;gap:4px"><button class="btn small" data-use="${r.id}">収支に登録</button><button class="btn sub small" data-dis="${r.id}">処理済み</button></div></div>`).join("") || '<p class="muted">ありません。</p>'}
     </div>
 
-    <details class="card" id="newl" ${ed ? "open" : ""}><summary>${ed && ed.id ? "✏️ 収支を修正" : "＋ 収支を記録（会計）"}</summary>
-      <label>日付</label><input type="date" id="ld" data-keep="no" value="${esc(ed?.date || new Date().toLocaleDateString("sv-SE"))}">
-      <div class="rsvp" id="ltype">${[["income", "収入", "yes"], ["expense", "支出", "no"], ["transfer", "移動", "maybe"]].map(([v, l, c]) => `<button class="${c} ${edType === v ? "on" : ""}" data-t="${v}">${l}</button>`).join("")}</div>
-      <label id="lacclabel">${edType === "transfer" ? "移動の向き（銀行への預け入れ・銀行からの引き出し）" : "お金の場所"}</label>
-      <div class="rsvp" id="lacc">${accButtons(edType, edAcc)}</div>
-      ${ed?.member_id ? `<p class="muted">${esc(nameOf(ed.member_id))}さんの${DUES}</p>` : ""}
-      <label>金額（円）</label><input id="la" data-keep="no" inputmode="numeric" value="${esc(ed?.amount || "")}">
-      <label>項目</label><input id="lc" data-keep="no" list="cats" value="${esc(ed?.category || "")}" placeholder="例：消耗品"><datalist id="cats">${CATEGORIES.map((c) => `<option value="${c}">`).join("")}</datalist>
-      <label>内容</label><input id="lm" data-keep="no" value="${esc(ed?.memo || "")}" placeholder="例：夜警用の電池">
-      <label>レシート</label>
-      <div class="thumbs">${(ed?.receipt_ids || []).map((id) => { const r = rcpById(id); return r ? `<span class="thumb" data-fid="${esc(r.file_id)}"><i>読み込み中…</i><img hidden><button data-unlink="${id}">×</button></span>` : ""; }).join("")}
-        ${entryDraft.map((d, i) => `<span class="thumb"><img src="${d}"><button data-rme="${i}">×</button></span>`).join("")}</div>
-      <input type="file" id="lf" accept="image/&#42;" multiple data-keep="no">
-      <p class="row"><button class="btn" id="lbtn">${ed && ed.id ? "更新する" : "記録する"}</button>${ed ? `<button class="btn sub" id="lcancel">やめる</button>` : ""}</p></details>` : ""}
+    ${edInList ? "" : formHtml()}` : ""}
 
     <details class="card" id="rclist" ${state.rcOpen ? "open" : ""}><summary>🧾 ${acct ? "レシート一覧" : "自分が送ったレシート"}（${receiptList().length}枚）</summary><div id="rcbody"></div></details>
 
@@ -1012,14 +1020,17 @@ function renderLedger() {
       <p class="row"><button class="btn small" id="rppdf">PDFで保存</button><button class="btn sub small" id="rpcsv">Excel用（CSV）で保存</button></p>
       <div id="rpout"></div></div>` : `<p class="muted">収支の記録・修正、活動費の受け取り、まとめの出力は会計の人と管理者だけができます。ほかの人はレシートを送れます。</p>`}
 
-    ${inFy.map((x) => `<div class="card" id="led_${esc(x.id)}">
+    <h2 id="ledlist">📋 ${state.fy}年の記録（${inFy.length}件）</h2>
+    ${acct && inFy.length ? '<p class="muted">まちがえたときは、その記録の「✏️ 修正」を押すと直せます。</p>' : ""}
+    ${inFy.map((x) => edInList && x.id === ed.id ? formHtml() : `<div class="card" id="led_${esc(x.id)}">
       <div class="spread"><div><span class="muted">${esc(x.date)}</span>　${esc(x.category) || ""} <span class="tag">${placeName(x)}</span></div><b class="${x.type === "income" ? "inc" : x.type === "expense" ? "exp" : ""}">${x.type === "income" ? "+" : x.type === "expense" ? "−" : "⇄ "}${yen(x.amount)}</b></div>
       ${x.member_id ? `<div class="muted" style="margin-top:4px">${label(x.member_id)}さんの${DUES}</div>` : ""}
       ${x.memo ? `<div style="margin-top:4px">${esc(x.memo)}</div>` : ""}
       ${x.receipt_ids.length ? `<div class="thumbs">${x.receipt_ids.map((id) => { const r = rcpById(id); return r ? thumb(r.file_id) : ""; }).join("")}</div>` : ""}
-      ${acct && !x.id.startsWith("tmp") ? `<p class="row"><button class="btn sub small" data-edl="${x.id}">修正</button><button class="btn sub small" data-dell="${x.id}">削除</button></p>` : x.id.startsWith("tmp") ? '<p class="muted">保存中…</p>' : ""}
+      ${acct && !x.id.startsWith("tmp") ? `<p class="row"><button class="btn sub small" data-edl="${x.id}">✏️ 修正</button><button class="btn sub small" data-dell="${x.id}">削除</button></p>` : x.id.startsWith("tmp") ? '<p class="muted">保存中…</p>' : ""}
     </div>`).join("") || '<p class="muted">この年の記録はまだありません。</p>'}`;
 
+  if ($("#golist")) $("#golist").onclick = () => $("#ledlist").scrollIntoView({ block: "start" });
   // --- レシート一覧（開いたときだけ写真を読み込む）
   $("#rclist").ontoggle = (e) => { if (e.target.open === !!state.rcOpen) return; state.rcOpen = e.target.open; if (state.rcOpen) fillReceipts(); };
   if (state.rcOpen) fillReceipts();
@@ -1043,17 +1054,26 @@ function renderLedger() {
     $("#rppdf").onclick = () => exportLedgerPdf(state.fy, $("#rpph").checked);
     $("#rpcsv").onclick = () => exportLedgerCsv(state.fy);
     let type = edType, acc = edAcc;
-    const bindAcc = () => document.querySelectorAll("#lacc button").forEach((b) => (b.onclick = (e) => { e.preventDefault(); acc = b.dataset.a; document.querySelectorAll("#lacc button").forEach((x) => x.classList.toggle("on", x === b)); }));
+    const bindAcc = () => document.querySelectorAll("#lacc button").forEach((b) => (b.onclick = (e) => { e.preventDefault(); acc = b.dataset.a; document.querySelectorAll("#lacc button").forEach((x) => x.classList.toggle("on", x === b)); keepForm(); }));
     bindAcc();
     document.querySelectorAll("#ltype button").forEach((b) => (b.onclick = (e) => {
       e.preventDefault(); type = b.dataset.t; document.querySelectorAll("#ltype button").forEach((x) => x.classList.toggle("on", x === b));
       $("#lacc").innerHTML = accButtons(type, acc); bindAcc();
       $("#lacclabel").textContent = type === "transfer" ? "移動の向き（銀行への預け入れ・銀行からの引き出し）" : "お金の場所";
+      showPayer(); keepForm();
     }));
-    const keepForm = () => { editing = { ...(editing || {}), date: $("#ld").value, type, account: acc, amount: $("#la").value, category: $("#lc").value, memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [] }; };
-    $("#lf").onchange = async (e) => { keepForm(); await addPhotos(entryDraft, [...e.target.files]); render(); };
+    // 入力した内容はその都度覚えておく（裏の自動更新で画面が書き直されても、入力が元に戻らないように）
+    const keepForm = () => { editing = { ...(editing || {}), date: $("#ld").value, type, account: acc, amount: $("#la").value, category: $("#lc").value, memo: $("#lm").value, member_id: $("#lmem").value, receipt_ids: editing?.receipt_ids || [] }; };
+    const showPayer = () => ($("#lmemwrap").hidden = !(type === "income" && $("#lc").value.trim() === DUES)); // だれの分かは、活動費の収入のときだけ
+    $("#newl").oninput = (e) => { if (["ld", "la", "lc", "lm"].includes(e.target.id)) { showPayer(); keepForm(); } };
+    $("#lmem").onchange = (e) => {
+      const old = editing?.member_id, now = e.target.value;
+      if (old && now && $("#lm").value === nameOf(old) + "さん") $("#lm").value = nameOf(now) + "さん"; // 自動で入った名前もそろえる
+      keepForm();
+    };
+    $("#lf").onchange = async (e) => { if (!editing) keepForm(); await addPhotos(entryDraft, [...e.target.files]); render(); };
     document.querySelectorAll("[data-rme]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); keepForm(); entryDraft.splice(Number(b.dataset.rme), 1); render(); }));
-    document.querySelectorAll("[data-unlink]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); keepForm(); editing.receipt_ids = editing.receipt_ids.filter((x) => x !== b.dataset.unlink); render(); }));
+    document.querySelectorAll("[data-unlink]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); keepForm(); editing.receipt_ids = editing.receipt_ids.filter((x) => x !== b.dataset.unlink); render(); }));
     document.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => {
       const r = rcpById(b.dataset.use);
       editing = { date: new Date().toLocaleDateString("sv-SE"), type: "expense", account: "cash", amount: r.amount || "", category: "", memo: [r.memo, "（" + nameOf(r.sent_by) + "）"].filter(Boolean).join(" "), receipt_ids: [r.id] };
@@ -1070,23 +1090,31 @@ function renderLedger() {
       if (!(await askYes("この収支を削除しますか？（付いていたレシートは「未処理」に戻ります）"))) return;
       delEntry(b.dataset.dell);
     }));
-    if ($("#lcancel")) $("#lcancel").onclick = () => { editing = null; entryDraft = []; $("#newl").open = false; render(); };
+    if ($("#lcancel")) $("#lcancel").onclick = () => { const id = editing?.id; editing = null; entryDraft = []; $("#newl").open = false; render(); showEntry(id); };
+    const showEntry = (id) => id && document.getElementById("led_" + id)?.scrollIntoView({ block: "center" });
     const saveEntry = (body, isUpdate) => {
       state.fy = fyOf(body.date);
       return mutate(isUpdate ? "ledger.update" : "ledger.add", body, (d) => {
         d.ledger = d.ledger || [];
         const row = { id: isUpdate ? body.id : tmpId(), date: body.date, type: body.type, account: body.account, member_id: body.member_id || "", amount: Number(body.amount), category: body.category, memo: body.memo, receipt_ids: body.receipt_ids, updated_at: new Date().toISOString() };
+        if (!isUpdate) row.created_at = row.updated_at;
         if (isUpdate) d.ledger = d.ledger.map((x) => (x.id === body.id ? { ...x, ...row } : x)); else d.ledger.push(row);
-        d.receipts.forEach((r) => { if (body.receipt_ids.includes(r.id)) r.status = "linked"; });
+        d.receipts.forEach((r) => { if (body.receipt_ids.includes(r.id)) r.status = "linked"; else if (isUpdate && r.entry_id === body.id) { r.status = "pending"; r.entry_id = ""; } });
       });
     };
     $("#lbtn").onclick = () => {
+      if (!$("#ld").value) return toast("日付を入れてください");
       const amount = readYen($("#la").value);
       if (!amount) return toast("金額を数字で入れてください");
-      const body = { id: editing?.id, date: $("#ld").value, type, account: acc, member_id: type === "income" ? editing?.member_id || "" : "", amount, category: $("#lc").value, memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [], images: entryDraft.map((d) => ({ data: d })) };
+      const body = { id: editing?.id, date: $("#ld").value, type, account: acc, member_id: type === "income" && $("#lc").value.trim() === DUES ? $("#lmem").value : "", amount, category: $("#lc").value.trim(), memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [], images: entryDraft.map((d) => ({ data: d })) };
       const isUpdate = !!editing?.id;
+      const photos = entryDraft.slice();
       editing = null; entryDraft = []; $("#newl").open = false;
-      saveEntry(body, isUpdate).then(() => toast(isUpdate ? "更新しました" : "記録しました")).catch(ignore);
+      saveEntry(body, isUpdate).then(() => toast(isUpdate ? "修正しました" : "記録しました")).catch(() => {
+        if (editing || entryDraft.length) return; // 失敗したら、入力した内容を欄に戻す（別の入力を始めていたら戻さない）
+        const { images, ...form } = body; editing = form; entryDraft = photos; render();
+      });
+      if (isUpdate) showEntry(body.id);
     };
     // --- 活動費の集金
     $("#dueset").onclick = () => {

@@ -216,7 +216,7 @@ function sync_(token, snap) {
     }),
     ledger: (d.ledger || []).map(function (x) {
       return { id: x.id, date: x.date, type: x.type, amount: Number(x.amount) || 0, category: x.category, memo: x.memo,
-               receipt_ids: x.receipt_ids ? x.receipt_ids.split(',') : [], created_by: x.created_by, updated_at: x.updated_at || x.created_at,
+               receipt_ids: x.receipt_ids ? x.receipt_ids.split(',') : [], created_by: x.created_by, updated_at: x.updated_at || x.created_at, created_at: x.created_at,
                account: x.account === 'bank' ? 'bank' : 'cash', member_id: x.member_id || '' };
     }),
     receipts: (d.receipts || []).map(function (r) {
