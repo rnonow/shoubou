@@ -111,6 +111,9 @@ html{background:#f4f4f5}
 .duerow{padding:10px 0;border-top:1px solid #eee}
 .duerow .row{margin-top:6px;justify-content:flex-end}
 .duewarn{background:#fff8e1;border:1px solid #f9a825;border-radius:8px;padding:10px;margin-bottom:10px}
+/* ---- 下のタブ：いま開いているものを色付け ---- */
+nav button{border-top:4px solid transparent;color:#555}
+nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 </style>
 <script>window.APP_CONFIG = { MODE: "demo", TEAM_NAME: "消防団" };</script>
 </head><body>
@@ -434,7 +437,11 @@ function render() {
 function renderInner() {
   $("#nav").hidden = false;
   $("#who").textContent = me().name + (me().is_admin ? "（管理者）" : "");
-  document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === state.tab));
+  document.querySelectorAll("#nav button").forEach((b) => {
+    const on = b.dataset.tab === state.tab;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); // 読み上げ機能にも伝える
+  });
   // 入力途中の内容は書き換えで消えないよう退避して戻す
   const keep = {}; if (!state.noKeep) document.querySelectorAll("#app input, #app textarea, #app select").forEach((i) => { if (i.id) keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
   const open = [...document.querySelectorAll("#app details[open]")].map((d) => d.id);
@@ -1100,7 +1107,7 @@ function renderLedger() {
 
     const receiveDetail = async (id) => {
       const fy = state.fy;
-      const v = await dialog(`<h3>${label(id)}さんの${DUES}</h3><label>受け取った金額（円）</label><input id="dva" inputmode="numeric" value="${restOf(id) || ""}">
+      const v = await dialog(`<h3>${esc(nameOf(id))}さんの${DUES}</h3><label>受け取った金額（円）</label><input id="dva" inputmode="numeric" value="${restOf(id) || ""}">
         <label>お金の場所</label><select id="dvc"><option value="cash">現金（手元）</option><option value="bank">銀行（振込）</option></select>
         <label>受け取った日</label><input type="date" id="dvd" value="${dueDate}" min="${fy}-01-01" max="${fy}-12-31">`, [[null, "やめる", "sub"], ["ok", "記録する"]], (box) => {
         const amount = readYen(box.querySelector("#dva").value), date = box.querySelector("#dvd").value;
