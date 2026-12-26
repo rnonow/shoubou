@@ -96,6 +96,15 @@ html{background:#f4f4f5}
 .overlay p{margin:8px 12px 0;text-align:center}
 .overlay img{max-height:80vh}
 .thumb{border:1px solid #ddd;flex:none}
+.dlg{position:fixed;inset:0;background:#0008;z-index:15;display:flex;align-items:center;justify-content:center;padding:16px}
+.dlgin{background:#fff;border-radius:12px;padding:18px;width:100%;max-width:420px;max-height:90vh;overflow:auto}
+.dlgmsg{margin:0 0 8px;white-space:pre-line;overflow-wrap:anywhere}
+.dlgbtn{display:flex;gap:8px;margin-top:14px}
+.dlgbtn .btn{flex:1}
+#toast{z-index:30}
+.duerow{padding:10px 0;border-top:1px solid #eee}
+.duerow .row{margin-top:6px;justify-content:flex-end}
+.duewarn{background:#fff8e1;border:1px solid #f9a825;border-radius:8px;padding:10px;margin-bottom:10px}
 /* ---- 下のタブ：いま開いているものを色付け ---- */
 nav button{border-top:4px solid transparent;color:#555}
 nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
