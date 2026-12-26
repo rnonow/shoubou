@@ -140,7 +140,7 @@ function mock(action, b) {
 }
 function seed() {
   const names = ["佐藤", "鈴木", "高橋", "田中", "伊藤", "渡辺", "山本"];
-  const members = names.map((n, i) => ({ id: "m" + i, name: n, is_admin: i === 0, role: ["部長", "副部長", "会計"][i] || "" }));
+  const members = names.map((n, i) => ({ id: "m" + i, name: n, is_admin: i === 0, role: ["部長", "副部長", "班長", "会計"][i] || "" }));
   const d = (off) => new Date(Date.now() + off * 864e5);
   const ymd = (x) => x.toISOString().slice(0, 10);
   const at = (off, h) => { const x = d(off); x.setHours(h, 0, 0, 0); return x.toISOString(); };
@@ -176,7 +176,7 @@ function fmtTimes(d) {
 }
 const me = () => state.data.me;
 const nameOf = (id) => state.data.members.find((m) => m.id === id)?.name ?? "（退団）";
-const ROLES = ["部長", "副部長", "会計"];
+const ROLES = ["部長", "副部長", "班長", "会計"];
 const roleTag = (m) => (m && m.role ? ` <span class="role">${esc(m.role)}</span>` : "");
 /** 名前＋役職（HTML） */
 const label = (idOrMember) => { const m = typeof idOrMember === "string" ? state.data.members.find((x) => x.id === idOrMember) : idOrMember; return m ? esc(m.name) + roleTag(m) : "（退団）"; };
