@@ -90,6 +90,11 @@ html{background:#f4f4f5}
 .loading p{margin:6px 0}
 .spin{width:36px;height:36px;margin:0 auto 14px;border:4px solid #f3c4c4;border-top-color:#c62828;border-radius:50%;animation:spin 0.9s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+.proxy{margin-top:8px}
+.pxrow{display:flex;align-items:center;gap:8px;border-bottom:1px solid #eee}
+.pxrow>span{flex:1;min-width:0}
+.pxrow .rsvp{flex:0 0 200px;margin:6px 0}
+.pxrow .rsvp button{font-size:15px;padding:9px 0}
 </style>
 <script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?> };</script>
 </head><body>
@@ -214,7 +219,10 @@ function mock(action, b) {
       if (!me) { me = { id: meId, name: b.name || "あなた", is_admin: true }; db.members.push(me); }
       result = { token: "demo" };
     } else switch (action) {
-      case "members.rename": me.name = b.name; break;
+      case "members.rename": db.members.find((m) => m.id === (b.id || meId)).name = b.name; break;
+      case "members.add": { const added = [], skipped = [];
+        b.names.forEach((n) => { if (db.members.some((m) => normName(m.name) === normName(n))) return skipped.push(n); added.push(n); db.members.push({ id: "n" + (++db.seq), name: n, is_admin: false, has_app: false }); });
+        result = { added, skipped }; break; }
       case "members.setAdmin": db.members.find((m) => m.id === b.id).is_admin = !!b.is_admin; break;
       case "settings.setJoinCode": if (String(b.code).length < 4) throw new Error("参加コードは4文字以上にしてください。"); db.code = b.code; break;
       case "members.setRole": db.members.forEach((m) => { if (m.role === b.role) m.role = ""; if (m.id === b.id) m.role = b.role; }); break;
@@ -243,6 +251,9 @@ function mock(action, b) {
         result = { id: String(++db.seq) };
         db.dispatches.push({ id: result.id, date: b.date, start_time: b.start_time, end_time: b.end_time, kind: b.kind, place: b.place, note: b.note, event_id: b.event_id || "", created_by: meId, dispatch_members: (b.member_ids || []).map((x) => ({ member_id: x })) }); break; }
       case "dispatches.addMe": { const x = db.dispatches.find((d) => d.id === b.id); if (x && !x.dispatch_members.some((m) => m.member_id === meId)) x.dispatch_members.push({ member_id: meId }); break; }
+      case "dispatches.setMembers": { const x = db.dispatches.find((d) => d.id === b.id);
+        x.dispatch_members = x.dispatch_members.filter((y) => !db.members.some((m) => m.id === y.member_id)).concat(b.member_ids.map((id) => ({ member_id: id }))); break; }
+      case "events.rsvpFor": applyAnswers(ev(b.event_id), b.answers); break;
       case "dispatches.delete": db.dispatches = db.dispatches.filter((d) => d.id !== b.id); break;
       case "events.add": result = { id: String(++db.seq) };
         db.events.push({ id: result.id, title: b.title, starts_at: b.starts_at, ends_at: b.ends_at, place: b.place, note: b.note, category: b.category, dispatch_kind: b.dispatch_kind, created_by: meId, rsvps: [] }); break;
@@ -299,6 +310,16 @@ const roleTag = (m) => (m && m.role ? ` <span class="role">${esc(m.role)}</span>
 
 const label = (idOrMember) => { const m = typeof idOrMember === "string" ? state.data.members.find((x) => x.id === idOrMember) : idOrMember; return m ? esc(m.name) + roleTag(m) : "（退団）"; };
 const roleOrder = (m) => { const i = ROLES.indexOf(m.role); return i < 0 ? 99 : i; };
+const noApp = (m) => !!m && m.has_app === false; // 管理者が名前だけ登録した人（本人はまだアプリに入っていない）
+const normName = (s) => String(s || "").normalize("NFKC").replace(/\s+/g, ""); // 同じ名前かどうかの比べ方（サーバー側 normName_ と同じ）
+
+function applyAnswers(ev, answers) {
+  answers.forEach((a) => {
+    const old = ev.rsvps.find((r) => r.member_id === a.member_id);
+    ev.rsvps = ev.rsvps.filter((r) => r.member_id !== a.member_id);
+    if (a.status !== "none") ev.rsvps.push({ member_id: a.member_id, status: a.status, comment: old?.comment || "" });
+  });
+}
 const canEdit = (createdBy) => createdBy === me().id || me().is_admin;
 const tmpId = () => "tmp" + Date.now();
 const ignore = () => {}; // 失敗時の表示は mutate が行う
@@ -327,7 +348,7 @@ function boot() {
 }
 function showJoin() {
   $("#app").innerHTML = `<div class="card"><h2>団員登録</h2>
-    <p class="muted">はじめて使うときだけ、団から聞いた参加コードを入力してください。${DEMO ? "（お試しモードは 1234）" : ""}<br>登録はこの端末（このブラウザ）に記憶されます。<br><b>前に登録したことがある人は、前と同じ名前</b>で入ると、これまでの記録がそのまま使えます。</p>
+    <p class="muted">はじめて使うときだけ、団から聞いた参加コードを入力してください。${DEMO ? "（お試しモードは 1234）" : ""}<br>登録はこの端末（このブラウザ）に記憶されます。<br><b>前に登録したことがある人は、前と同じ名前</b>で入ると、これまでの記録がそのまま使えます。管理者が先に名前を登録している場合も、その名前で入ってください。</p>
     <label>名前（団内で呼ばれている名前）</label><input id="jn">
     <label>参加コード</label><input id="jc" inputmode="numeric">
     <p><button class="btn" id="jb">登録する</button></p></div>`;
@@ -382,10 +403,12 @@ const linkedDispatch = (e) => state.data.dispatches.find((d) => d.event_id === e
 const eventStarted = (e) => ymdLocal(e.starts_at) <= new Date().toLocaleDateString("sv-SE"); // イベントの日になったか
 const isAttendee = (e) => e.rsvps.some((r) => r.member_id === me().id && (r.status === "yes" || r.status === "maybe"));
 
+const needsProxy = (e) => me().is_admin && !linkedDispatch(e) && e.rsvps.some((r) => (r.status === "yes" || r.status === "maybe") && noApp(state.data.members.find((m) => m.id === r.member_id)));
+
 function todoEvents() {
   const limit = new Date(Date.now() - 14 * 864e5).toLocaleDateString("sv-SE");
-  return state.data.events.filter((e) => isFire(e) && !e.id.startsWith("tmp") && eventStarted(e) && ymdLocal(e.starts_at) >= limit && isAttendee(e)
-    && !(linkedDispatch(e)?.dispatch_members || []).some((x) => x.member_id === me().id));
+  return state.data.events.filter((e) => isFire(e) && !e.id.startsWith("tmp") && eventStarted(e) && ymdLocal(e.starts_at) >= limit
+    && (needsProxy(e) || (isAttendee(e) && !(linkedDispatch(e)?.dispatch_members || []).some((x) => x.member_id === me().id))));
 }
 function renderTodo() {
   const list = todoEvents();
@@ -428,6 +451,36 @@ function fireStatus(e) {
 }
 
 // ---------- イベント ----------
+const proxy = {}; // 代わりに入力中の出欠（保存前）：イベントid -> { 団員id: status }
+
+function proxyBox(e) {
+  const others = state.data.members.filter((m) => m.id !== me().id);
+  if (!me().is_admin || !others.length) return "";
+  const draft = proxy[e.id] || {};
+  return `<details id="px${e.id}" class="proxy"><summary>✏️ 団員の出欠を代わりに入力（管理者）</summary>
+    <p class="muted">選んだら最後に「保存する」を押してください。選んだボタンをもう一度押すと未回答に戻ります。</p>
+    ${others.map((m) => { const s = draft[m.id] ?? e.rsvps.find((r) => r.member_id === m.id)?.status;
+      return `<div class="pxrow"><span>${label(m)}</span><div class="rsvp" data-px="${e.id}" data-m="${m.id}">${[["yes", "参加"], ["maybe", "未定"], ["no", "不参加"]].map(([v, l]) => `<button class="${v} ${s === v ? "on" : ""}" data-s="${v}">${l}</button>`).join("")}</div></div>`; }).join("")}
+    <p><button class="btn small" data-pxsave="${e.id}">保存する</button></p></details>`;
+}
+function bindProxy() {
+  document.querySelectorAll("[data-px] button").forEach((b) => (b.onclick = () => {
+    const box = b.parentElement, on = !b.classList.contains("on");
+    box.querySelectorAll("button").forEach((x) => x.classList.toggle("on", on && x === b));
+    (proxy[box.dataset.px] = proxy[box.dataset.px] || {})[box.dataset.m] = on ? b.dataset.s : "none";
+  }));
+  document.querySelectorAll("[data-pxsave]").forEach((b) => (b.onclick = () => {
+    const id = b.dataset.pxsave, e = state.data.events.find((x) => x.id === id), draft = proxy[id] || {};
+    const answers = Object.entries(draft).map(([member_id, status]) => ({ member_id, status }))
+      .filter((a) => state.data.members.some((m) => m.id === a.member_id) && a.status !== (e.rsvps.find((r) => r.member_id === a.member_id)?.status || "none"));
+    if (!answers.length) return toast("変更がありません");
+    delete proxy[id];
+    document.getElementById("px" + id).open = false;
+    mutate("events.rsvpFor", { event_id: id, answers }, (d) => applyAnswers(d.events.find((x) => x.id === id), answers))
+      .then(() => toast(answers.length + "人の出欠を保存しました"))
+      .catch(() => { proxy[id] = { ...draft, ...proxy[id] }; render(); }); // 保存できなかったときは、選んだ内容を残す
+  }));
+}
 function renderEvents() {
   const now = Date.now(), day = 864e5;
   const events = state.data.events
@@ -456,6 +509,7 @@ function renderEvents() {
         <div>参加 <b>${by.yes.length}</b>　未定 <b>${by.maybe.length}</b>　不参加 <b>${by.no.length}</b>　未回答 <b>${none.length}</b></div>
         <div>${tags(by.yes, "yes")}${tags(by.maybe, "maybe")}${tags(by.no, "no")}${none.map((m) => `<span class="tag none">${label(m)}</span>`).join("")}</div>
       </div>
+      ${tmp ? "" : proxyBox(e)}
       ${tmp ? "" : `<p class="row"><button class="btn line small" data-share="${e.id}">LINEで出欠を呼びかける</button></p>`}
     </div>`;
   }).join("");
@@ -497,7 +551,8 @@ function renderEvents() {
       ev.rsvps = ev.rsvps.filter((r) => r.member_id !== d.me.id).concat({ member_id: d.me.id, status: body.status, comment: body.comment });
     }).catch(ignore);
   };
-  document.querySelectorAll(".rsvp button").forEach((b) => (b.onclick = () => {
+  bindProxy();
+  document.querySelectorAll(".rsvp[data-ev] button").forEach((b) => (b.onclick = () => {
     const id = b.parentElement.dataset.ev;
     answer(id, { status: b.dataset.s, comment: document.getElementById("cm" + id).value });
   }));
@@ -517,7 +572,11 @@ async function share(eventId) {
   const e = state.data.events.find((x) => x.id === eventId);
   if (!e) return;
   const url = (DEMO ? location.href.split("?")[0] : CFG.APP_URL) + "?event=" + e.id;
-  const text = `【出欠確認】${e.title}\n🕒 ${fmtRange(e.starts_at, e.ends_at)}${e.place ? "\n📍 " + e.place : ""}\n\n参加・不参加はこちらから回答してください👇\n${url}${isFire(e) ? "\n\n🚒 消防関係のため、当日は参加者がアプリで出動記録を入力してください。" : ""}`;
+  // 管理者だけがアプリを使っている間は、リンクを送っても開けないので、LINEでの返信をお願いする
+  const ms = state.data.members, some = ms.some(noApp), solo = some && !ms.some((m) => !noApp(m) && !m.is_admin);
+  const ask = solo ? "参加・不参加を、このLINEに返信してください。"
+    : `参加・不参加はこちらから回答してください👇\n${url}${some ? "\n（アプリを使っていない人は、このLINEに返信してください）" : ""}${isFire(e) ? "\n\n🚒 消防関係のため、当日は参加者がアプリで出動記録を入力してください。" : ""}`;
+  const text = `【出欠確認】${e.title}\n🕒 ${fmtRange(e.starts_at, e.ends_at)}${e.place ? "\n📍 " + e.place : ""}\n\n${ask}`;
   if (/iPhone|iPad|Android/i.test(navigator.userAgent)) {
     window.open("https://line.me/R/share?text=" + encodeURIComponent(text), "_blank");
   } else {
@@ -537,7 +596,8 @@ function renderDispatches() {
   const pf = state.prefill;
   const pfTime = (iso) => (iso ? new Date(iso).toTimeString().slice(0, 5) : "");
   const pfKind = pf ? (KINDS.includes(pf.dispatch_kind) ? pf.dispatch_kind : "訓練") : "";
-  const pfOn = (m) => m.id === me().id || (pf && pf.rsvps.some((r) => r.member_id === m.id && r.status === "yes"));
+  // 管理者が代わりに記録するときは、自分が参加していなければ自分にチェックを入れない
+  const pfOn = (m) => (m.id === me().id && (!pf || !me().is_admin || isAttendee(pf))) || (pf && pf.rsvps.some((r) => r.member_id === m.id && r.status === "yes"));
   $("#app").innerHTML = `
     <details class="card" id="newd" ${pf ? "open" : ""}><summary>＋ 出動を記録する</summary>
       ${pf ? `<p class="firelink">📅 イベント「${esc(pf.title)}」の出動記録です <button class="btn sub small" id="pfx">やめる</button></p>` : ""}
@@ -561,11 +621,15 @@ function renderDispatches() {
       ${d.event_id ? `<div class="muted">📅 イベント：${esc(state.data.events.find((e) => e.id === d.event_id)?.title ?? "（削除済み）")}</div>` : ""}
       ${d.note ? `<div style="margin-top:6px;white-space:pre-wrap">${esc(d.note)}</div>` : ""}
       <div style="margin-top:6px">${d.dispatch_members.map((x) => `<span class="tag">${label(x.member_id)}</span>`).join("")}</div>
-      <div class="muted" style="margin-top:4px">${d.id.startsWith("tmp") ? "保存中…" : "記録：" + esc(nameOf(d.created_by))}</div></div>`).join("") || '<p class="muted">記録はまだありません。</p>'}`;
+      <div class="muted" style="margin-top:4px">${d.id.startsWith("tmp") ? "保存中…" : "記録：" + esc(nameOf(d.created_by))}</div>
+      ${canEdit(d.created_by) && !d.id.startsWith("tmp") ? (state.editD === d.id
+        ? `<div id="edm"><label>出動した団員</label><div class="checks">${state.data.members.map((m) => `<label><input type="checkbox" id="em_${d.id}_${m.id}" value="${m.id}" ${d.dispatch_members.some((x) => x.member_id === m.id) ? "checked" : ""}>${label(m)}</label>`).join("")}</div>
+          <p class="row"><button class="btn small" id="edsave">保存する</button><button class="btn sub small" id="edcancel">やめる</button></p></div>`
+        : `<p class="row"><button class="btn sub small" data-ed-d="${d.id}">出動した人を直す</button></p>`) : ""}</div>`).join("") || '<p class="muted">記録はまだありません。</p>'}`;
   $("#yr").onchange = (e) => { state.year = Number(e.target.value); render(); };
   if ($("#pfx")) $("#pfx").onclick = () => { state.prefill = null; state.noKeep = true; render(); };
   $("#db").onclick = () => {
-    const member_ids = [...document.querySelectorAll(".checks input:checked")].map((i) => i.value);
+    const member_ids = [...document.querySelectorAll("#newd .checks input:checked")].map((i) => i.value);
     const body = { date: $("#dd").value, start_time: $("#dts").value, end_time: $("#dte").value, kind: $("#dk").value, place: $("#dp").value, note: $("#dn").value, member_ids, event_id: pf ? pf.id : "" };
     if (!body.date) return toast("日付を入れてください");
     $("#dp").value = $("#dn").value = $("#dts").value = $("#dte").value = ""; $("#newd").open = false;
@@ -579,6 +643,18 @@ function renderDispatches() {
     }).catch(ignore);
     toast(linked ? "先に入力された記録に追加しました" : "記録しました");
   };
+  document.querySelectorAll("[data-ed-d]").forEach((b) => (b.onclick = () => { state.editD = b.dataset.edD; render(); }));
+  if ($("#edsave")) {
+    $("#edcancel").onclick = () => { state.editD = null; render(); };
+    $("#edsave").onclick = () => {
+      const id = state.editD, member_ids = [...document.querySelectorAll("#edm input:checked")].map((i) => i.value);
+      state.editD = null;
+      mutate("dispatches.setMembers", { id, member_ids }, (d) => {
+        const x = d.dispatches.find((y) => y.id === id);
+        x.dispatch_members = x.dispatch_members.filter((y) => !d.members.some((m) => m.id === y.member_id)).concat(member_ids.map((m) => ({ member_id: m })));
+      }).then(() => toast("出動した人を直しました")).catch(ignore);
+    };
+  }
   document.querySelectorAll("[data-del-d]").forEach((b) => (b.onclick = () => {
     if (!confirm("この記録を削除しますか？")) return;
     const id = b.dataset.delD;
@@ -1039,10 +1115,14 @@ function renderMembers() {
   $("#app").innerHTML = `
     <div class="card"><h3>自分の表示名</h3><div class="row"><input id="mn" value="${esc(me().name)}" style="flex:1"><button class="btn small" id="mb">変更</button></div></div>
     ${DEMO ? "" : `<div class="card"><h3>毎回コードを聞かれるときは</h3><p class="muted">この画面をホーム画面に追加（ブックマーク）すると、次から入力不要になります。</p><button class="btn sub small" id="savebtn">保存のしかたを見る</button></div>`}
+    ${me().is_admin ? `<details class="card" id="addm" ${ms.length === 1 ? "open" : ""}><summary>＋ 団員を登録する（管理者）</summary>
+      <p class="muted">名前だけで登録できます。1行に1人ずつ書くと、まとめて登録できます。本人のアプリ登録や参加コードは要りません。</p>
+      <textarea id="an" rows="5" placeholder="山田 太郎&#10;鈴木 一郎"></textarea>
+      <p><button class="btn" id="anb">登録する</button></p></details>` : ""}
     <h2>団員一覧（${ms.length}人）</h2>
-    <div class="card"><table>${ms.map((m) => `<tr><td>${label(m)}${m.is_admin ? ' <span class="tag">管理者</span>' : ""}</td>
-      <td class="n">${me().is_admin && m.id !== me().id ? `<button class="btn sub small" data-adm="${m.id}" data-v="${m.is_admin ? "" : "1"}">${m.is_admin ? "管理者を外す" : "管理者にする"}</button> <button class="btn sub small" data-rm="${m.id}">外す</button>` : ""}</td></tr>`).join("")}</table></div>
-    <p class="muted">新しい団員には、このアプリのURLと参加コードを伝えてください。知らない名前があれば、管理者が「外す」で削除できます。</p>
+    <div class="card"><table>${ms.map((m) => `<tr><td>${label(m)}${m.is_admin ? ' <span class="tag">管理者</span>' : ""}${me().is_admin && noApp(m) ? ' <span class="tag">名前のみ</span>' : ""}</td>
+      <td class="n">${me().is_admin && m.id !== me().id ? `<button class="btn sub small" data-ren="${m.id}">名前を直す</button> ${noApp(m) && !m.is_admin ? "" : `<button class="btn sub small" data-adm="${m.id}" data-v="${m.is_admin ? "" : "1"}">${m.is_admin ? "管理者を外す" : "管理者にする"}</button> `}<button class="btn sub small" data-rm="${m.id}">外す</button>` : ""}</td></tr>`).join("")}</table></div>
+    <p class="muted">${me().is_admin ? "「名前のみ」は、本人がまだアプリに入っていない団員です。出欠や出動は管理者が代わりに入力できます。<br>あとで本人にも使ってもらうときは、URLと参加コードを伝え、<b>一覧と同じ名前</b>で登録してもらってください。それまでの記録がそのまま引き継がれます。<br>" : ""}知らない名前があれば、管理者が「外す」で削除できます。</p>
     ${me().is_admin ? `<div class="card"><h3>参加コード（管理者だけに表示）</h3>
       <p class="muted">今のコード：<b>${esc(state.data.join_code)}</b><br>URLが団の外に漏れたときは変更してください。登録済みの団員はそのまま使えます。</p>
       <div class="row"><input id="nc" placeholder="新しい参加コード（4文字以上）" style="flex:1"><button class="btn small" id="ncb">変更</button></div></div>
@@ -1052,17 +1132,31 @@ function renderMembers() {
         <select data-role="${r}" data-keep="no" style="flex:1"><option value="">（なし）</option>${ms.map((m) => `<option value="${m.id}" ${cur && cur.id === m.id ? "selected" : ""}>${esc(m.name)}${m.role && m.role !== r ? `（今は${esc(m.role)}）` : ""}</option>`).join("")}</select></div>`; }).join("")}
     </div>
     <div class="card"><h3>管理者を引き継ぐ（管理者だけに表示）</h3>
-      <p class="muted">選んだ人が管理者になり、<b>あなたは一般の団員</b>になります。記録はそのまま残ります。<br>
+      <p class="muted">選んだ人が管理者になり、<b>あなたは一般の団員</b>になります。記録はそのまま残ります。本人がアプリに登録している人だけ選べます。<br>
       管理者を増やしたいだけなら、上の一覧の「管理者にする」を使ってください。<br>
       団専用Googleアカウントの引き継ぎは、手順書（SETUP.md）のチェックリストも一緒に行ってください。</p>
-      <div class="row"><select id="tsel" style="flex:1"><option value="">次の管理者を選ぶ</option>${ms.filter((m) => m.id !== me().id).map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("")}</select>
+      <div class="row"><select id="tsel" style="flex:1"><option value="">次の管理者を選ぶ</option>${ms.filter((m) => m.id !== me().id && !noApp(m)).map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("")}</select>
       <button class="btn small" id="tbtn">引き継ぐ</button></div></div>` : ""}`;
   if (!DEMO) $("#savebtn").onclick = () => showSaveTip(false);
   $("#mb").onclick = () => {
     const name = $("#mn").value.trim(); if (!name) return;
-    mutate("members.rename", { name }, (d) => { d.me.name = name; d.members.find((m) => m.id === d.me.id).name = name; }).catch(ignore);
-    toast("変更しました");
+    mutate("members.rename", { name }, (d) => { d.me.name = name; d.members.find((m) => m.id === d.me.id).name = name; }).then(() => toast("変更しました")).catch(ignore);
   };
+  if (me().is_admin) $("#anb").onclick = async () => {
+    const names = $("#an").value.split(/[\n,、，]/).map((s) => s.trim()).filter(Boolean);
+    if (!names.length) return toast("名前を入れてください");
+    const text = $("#an").value;
+    $("#an").value = ""; $("#addm").open = false; toast("登録中…");
+    try {
+      const r = await mutate("members.add", { names });
+      toast((r.added.length ? r.added.length + "人を登録しました" : "") + (r.skipped.length ? (r.added.length ? "。" : "") + "すでにいる名前：" + r.skipped.join("、") : ""));
+    } catch { if ($("#an")) { $("#an").value = text; $("#addm").open = true; } } // 失敗したら入力した名前を戻す
+  };
+  document.querySelectorAll("[data-ren]").forEach((b) => (b.onclick = () => {
+    const id = b.dataset.ren, name = (prompt("新しい名前", nameOf(id)) || "").trim();
+    if (!name || name === nameOf(id)) return;
+    mutate("members.rename", { id, name }, (d) => (d.members.find((m) => m.id === id).name = name)).then(() => toast("変更しました")).catch(ignore);
+  }));
   if (me().is_admin) $("#ncb").onclick = () => {
     const code = $("#nc").value.trim(); if (code.length < 4) return toast("参加コードは4文字以上にしてください");
     $("#nc").value = "";

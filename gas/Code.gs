@@ -116,7 +116,7 @@ function deleteWhere_(key, pred) {
 }
 function newId_() { return Utilities.getUuid().slice(0, 8); }
 function now_() { return new Date().toISOString(); }
-function pubMember_(m) { return { id: m.id, name: m.name, is_admin: m.is_admin === 'true', role: m.role || '' }; }
+function pubMember_(m) { return { id: m.id, name: m.name, is_admin: m.is_admin === 'true', role: m.role || '', has_app: !!m.token }; } // has_app：本人がアプリに登録済みか（管理者が名前だけ登録した人は false）
 function fail_(msg) { throw new Error(msg); }
 // 1人の団員が複数の端末（スマホのブラウザとLINE内ブラウザなど）で使えるよう、token 列はカンマ区切りで複数持てる
 function hasToken_(m, token) { return !!token && String(m.token || '').split(',').indexOf(token) >= 0; }
@@ -238,11 +238,11 @@ function mutate_(action, b, token) {
     // 同じ名前の団員がいれば、その人として入り直す（記録・出欠・管理者権限を引き継ぐ）
     var same = members.filter(function (x) { return normName_(x.name) === normName_(name); })[0];
     if (same) {
-      var toks = String(same.token || '').split(',').filter(String);
+      var toks = String(same.token || '').split(',').filter(String), again = toks.length > 0; // 管理者が名前だけ登録していた人は、これが初めての登録
       toks.push(newToken);
       same.token = toks.slice(-MAX_DEVICES).join(',');
       update_('members', same._row, same);
-      return { token: newToken, rejoined: true };
+      return { token: newToken, rejoined: again };
     }
     var m = { id: newId_(), name: name, token: newToken, is_admin: members.length === 0 ? 'true' : 'false', created_at: now_() };
     append_('members', m);
@@ -255,9 +255,25 @@ function mutate_(action, b, token) {
   var adminOnly = function () { if (!isAdmin) fail_('管理者だけができる操作です。'); };
 
   switch (action) {
-    case 'members.rename':
-      if (!String(b.name || '').trim()) fail_('名前を入れてください。');
-      me.name = String(b.name).trim(); update_('members', me._row, me); return { ok: true };
+    case 'members.add': // 管理者が団員の名前だけを先に登録する（あとで本人が同じ名前で参加すると、この団員に紐付く）
+      adminOnly();
+      var taken = members.map(function (m) { return normName_(m.name); }), added = [], skipped = [];
+      (b.names || []).forEach(function (raw) {
+        var nm = String(raw || '').trim(), key = normName_(nm); if (!key) return;
+        if (taken.indexOf(key) >= 0) { skipped.push(nm); return; }
+        taken.push(key); added.push(nm);
+        append_('members', { id: newId_(), name: nm, token: '', is_admin: 'false', created_at: now_() });
+      });
+      if (!added.length && !skipped.length) fail_('名前を入れてください。');
+      return { added: added, skipped: skipped };
+
+    case 'members.rename': // id があれば、管理者がほかの団員の名前を直す
+      var rn = b.id && b.id !== me.id ? members.filter(function (m) { return m.id === b.id; })[0] : me;
+      if (rn !== me) adminOnly();
+      if (!rn) fail_('団員が見つかりません。');
+      var newName = String(b.name || '').trim(); if (!normName_(newName)) fail_('名前を入れてください。');
+      if (members.some(function (m) { return m !== rn && normName_(m.name) === normName_(newName); })) fail_('同じ名前の団員がすでにいます。');
+      rn.name = newName; update_('members', rn._row, rn); return { ok: true };
 
     case 'members.remove':
       adminOnly(); deleteWhere_('members', function (m) { return m.id === b.id; }); return { ok: true };
@@ -265,7 +281,8 @@ function mutate_(action, b, token) {
     case 'members.setAdmin':
       adminOnly();
       var t = members.filter(function (m) { return m.id === b.id; })[0]; if (!t) fail_('団員が見つかりません。');
-      if (!b.is_admin && members.filter(function (m) { return m.is_admin === 'true' && m.id !== t.id; }).length === 0) fail_('管理者が1人もいなくなるため外せません。');
+      if (!b.is_admin && members.filter(function (m) { return m.is_admin === 'true' && m.token && m.id !== t.id; }).length === 0) fail_('管理者が1人もいなくなるため外せません。');
+      if (b.is_admin && !t.token) fail_('本人がまだアプリに登録していないため、管理者にできません。');
       t.is_admin = b.is_admin ? 'true' : 'false'; update_('members', t._row, t); return { ok: true };
 
     case 'members.setRole': // 役職を付ける（同じ役職の前の人からは外れる）。id が空なら、その役職を空席にする
@@ -284,6 +301,7 @@ function mutate_(action, b, token) {
       var to = members.filter(function (m) { return m.id === b.id; })[0];
       if (!to) fail_('団員が見つかりません。');
       if (to.id === me.id) fail_('自分自身には引き継げません。');
+      if (!to.token) fail_('本人がまだアプリに登録していないため、引き継げません。'); // 管理者として入れる人がいなくなるのを防ぐ
       to.is_admin = 'true'; update_('members', to._row, to);
       me.is_admin = 'false'; update_('members', me._row, me);
       return { ok: true, to: to.name };
@@ -315,6 +333,15 @@ function mutate_(action, b, token) {
       var dids = da.member_ids ? da.member_ids.split(',') : [];
       if (dids.indexOf(me.id) < 0) { dids.push(me.id); da.member_ids = dids.join(','); update_('dispatches', da._row, da); }
       return { ok: true };
+
+    case 'dispatches.setMembers': // 出動した団員を直す（記録した本人か管理者）
+      var ds = rows_('dispatches').filter(function (x) { return x.id === b.id; })[0];
+      if (!ds) fail_('出動記録が見つかりません。');
+      if (!canEdit(ds.created_by)) fail_('記録した本人か管理者だけが直せます。');
+      var known = members.map(function (m) { return m.id; });
+      var gone = (ds.member_ids ? ds.member_ids.split(',') : []).filter(function (id) { return known.indexOf(id) < 0; }); // 退団した人の記録は残す
+      ds.member_ids = gone.concat((b.member_ids || []).filter(function (id, i, a) { return known.indexOf(id) >= 0 && a.indexOf(id) === i; })).join(',');
+      update_('dispatches', ds._row, ds); return { ok: true };
 
     case 'dispatches.delete':
       var dd = rows_('dispatches').filter(function (x) { return x.id === b.id; })[0];
@@ -423,6 +450,24 @@ function mutate_(action, b, token) {
       var cur = rows_('rsvps').filter(function (r) { return r.event_id === b.event_id && r.member_id === me.id; })[0];
       var rec = { event_id: b.event_id, member_id: me.id, status: b.status, comment: b.comment || '', updated_at: now_() };
       if (cur) update_('rsvps', cur._row, rec); else append_('rsvps', rec);
+      return { ok: true };
+
+    case 'events.rsvpFor': // 管理者が団員の代わりに出欠をまとめて入力する（status が none なら未回答に戻す）
+      adminOnly();
+      if (!rows_('events').some(function (x) { return x.id === b.event_id; })) fail_('イベントが見つかりません。');
+      var answers = b.answers || [];
+      answers.forEach(function (a) {
+        if (['yes', 'no', 'maybe', 'none'].indexOf(a.status) < 0) fail_('回答が不正です。');
+        if (!members.some(function (m) { return m.id === a.member_id; })) fail_('団員が見つかりません。');
+      });
+      var olds = rows_('rsvps').filter(function (r) { return r.event_id === b.event_id; }), clear = [];
+      answers.forEach(function (a) {
+        var old = olds.filter(function (r) { return r.member_id === a.member_id; })[0];
+        if (a.status === 'none') { clear.push(a.member_id); return; }
+        var row = { event_id: b.event_id, member_id: a.member_id, status: a.status, comment: old ? old.comment : '', updated_at: now_() };
+        if (old) update_('rsvps', old._row, row); else append_('rsvps', row);
+      });
+      if (clear.length) deleteWhere_('rsvps', function (r) { return r.event_id === b.event_id && clear.indexOf(r.member_id) >= 0; });
       return { ok: true };
   }
   fail_('不明な操作です: ' + action);
