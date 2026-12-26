@@ -17,7 +17,7 @@ var SHEETS = {
   // account：cash＝現金（手元の財布）／bank＝銀行。transfer のときは「出したほう」（bank＝引き出し、cash＝預け入れ）。空は現金扱い
   // member_id：活動費を払った団員（活動費の行だけ）
   receipts:  ['id', 'file_id', 'amount', 'memo', 'sent_by', 'sent_at', 'status', 'entry_id'],
-  dues:      ['fy', 'amount', 'updated_at'], // 年度ごとの活動費（1人あたりの金額）
+  dues:      ['fy', 'amount', 'updated_at'], // 年ごとの活動費（1人あたりの金額）。fy は西暦の年（1月〜12月）
 };
 var SHEET_NAMES = { members: '団員', dispatches: '出動記録', events: 'イベント', rsvps: '出欠', notices: 'お知らせ', ledger: '収支簿', receipts: 'レシート', dues: '活動費' };
 var SETTINGS = '設定';
@@ -416,9 +416,9 @@ function mutate_(action, b, token) {
       });
       return { id: e2.id };
 
-    case 'dues.set': // 活動費（1人あたり）を年度ごとに決める
+    case 'dues.set': // 活動費（1人あたり）を年ごとに決める
       requireAccount_(me, members);
-      if (!/^\d{4}$/.test(String(b.fy || ''))) fail_('年度が正しくありません。');
+      if (!/^\d{4}$/.test(String(b.fy || ''))) fail_('年が正しくありません。');
       var dueAmount = cleanAmount_(b.amount, false);
       var due = rows_('dues').filter(function (x) { return String(x.fy) === String(b.fy); })[0];
       var dueRow = { fy: String(b.fy), amount: dueAmount, updated_at: now_() };
