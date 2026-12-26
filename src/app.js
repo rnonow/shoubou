@@ -253,7 +253,11 @@ function render() {
 function renderInner() {
   $("#nav").hidden = false;
   $("#who").textContent = me().name + (me().is_admin ? "（管理者）" : "");
-  document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === state.tab));
+  document.querySelectorAll("#nav button").forEach((b) => {
+    const on = b.dataset.tab === state.tab;
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); // 読み上げ機能にも伝える
+  });
   // 入力途中の内容は書き換えで消えないよう退避して戻す
   const keep = {}; if (!state.noKeep) document.querySelectorAll("#app input, #app textarea, #app select").forEach((i) => { if (i.id) keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
   const open = [...document.querySelectorAll("#app details[open]")].map((d) => d.id);

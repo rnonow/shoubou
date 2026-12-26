@@ -97,3 +97,6 @@ html{background:#f4f4f5}
 .overlay img{max-height:80vh}
 .thumb{border:1px solid #ddd;flex:none}
 #newl,#ledlist{scroll-margin-top:64px}
+/* ---- 下のタブ：いま開いているものを色付け ---- */
+nav button{border-top:4px solid transparent;color:#555}
+nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
