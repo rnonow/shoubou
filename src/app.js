@@ -955,7 +955,7 @@ function renderLedger() {
     /** 金額・現金か銀行か・日付を決めて受け取る */
     const receiveDetail = async (id) => {
       const fy = state.fy;
-      const v = await dialog(`<h3>${label(id)}さんの${DUES}</h3><label>受け取った金額（円）</label><input id="dva" inputmode="numeric" value="${restOf(id) || ""}">
+      const v = await dialog(`<h3>${esc(nameOf(id))}さんの${DUES}</h3><label>受け取った金額（円）</label><input id="dva" inputmode="numeric" value="${restOf(id) || ""}">
         <label>お金の場所</label><select id="dvc"><option value="cash">現金（手元）</option><option value="bank">銀行（振込）</option></select>
         <label>受け取った日</label><input type="date" id="dvd" value="${dueDate}" min="${fy}-01-01" max="${fy}-12-31">`, [[null, "やめる", "sub"], ["ok", "記録する"]], (box) => {
         const amount = readYen(box.querySelector("#dva").value), date = box.querySelector("#dvd").value;
