@@ -115,8 +115,10 @@ html{background:#f4f4f5}
 /* ---- 下のタブ：いま開いているものを色付け ---- */
 nav button{border-top:4px solid transparent;color:#555}
 nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
+#newver{background:#fff3cd;padding:10px 16px;display:flex;gap:8px;align-items:center;justify-content:space-between}
+#newver a{text-decoration:none;white-space:nowrap}
 </style>
-<script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?> };</script>
+<script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?>, VERSION: "a02cb4cdad" };</script>
 </head><body>
 <header><span id="team">🚒 消防団</span><span id="who"></span></header>
 <div id="demo" hidden>お試しモード：データはこの端末だけに保存されます</div>
@@ -184,9 +186,18 @@ const LOADING_HTML = '<div class="loading"><div class="spin"></div><p>読み込�
 function setData(d) {
   if (!d || !d.me) return;
   state.data = d;
+  checkVersion(d.app_version);
   if (d.team_name) $("#team").textContent = "🚒 " + d.team_name;
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch {}
   render();
+}
+// アプリを更新したあとも古い画面が開いたままのことがあるので、サーバーの版と違うときは知らせる
+function checkVersion(v) {
+  const old = !!(v && CFG.VERSION && v !== CFG.VERSION), bar = document.getElementById("newver");
+  if (!old) return void bar?.remove();
+  if (bar) return;
+  const url = CFG.APP_URL + (token ? "?k=" + encodeURIComponent(token) : "");
+  $("#app").insertAdjacentHTML("beforebegin", `<div id="newver">アプリが新しくなりました。<a class="btn small" target="_top" href="${esc(url)}">新しい画面を開く</a></div>`);
 }
 // 続けて操作したとき、先に返ってきた「古い全データ」で画面が巻き戻らないようにするための数
 let writing = 0, writeSeq = 0, overlapped = false; // 送信中の変更の数／変更の通し番号／送信が重なったか
@@ -971,7 +982,7 @@ function renderLedger() {
     <div class="card"><div class="muted">現在の残高</div><div class="big ${balance < 0 ? "neg" : ""}">${yen(balance)}</div>
       <table style="margin:4px 0 6px"><tr><td>💴 現金（手元の財布）</td><td class="n ${bal.cash < 0 ? "exp" : ""}">${yen(bal.cash)}</td></tr><tr><td>🏦 銀行</td><td class="n ${bal.bank < 0 ? "exp" : ""}">${yen(bal.bank)}</td></tr></table>
       <div class="muted">会計：${treasurer ? label(treasurer) : "（未設定。管理者が団員タブの「役職」で決めてください。決まるまでは管理者が記録できます）"}</div>
-      ${inFy.length ? `<p><button class="btn sub small" id="golist">📋 記録を見る${acct ? "・修正する" : ""}</button></p>` : ""}</div>
+      <p><button class="btn sub" id="golist" style="width:100%">📋 記録を見る${acct ? "・修正する" : ""}</button></p></div>
 
     <details class="card" id="sendr"><summary>📷 レシートを送る（だれでも）</summary>
       <p class="muted">立て替えたときなどに、レシートの写真を会計の人に送れます。</p>
@@ -1028,9 +1039,9 @@ function renderLedger() {
       ${x.memo ? `<div style="margin-top:4px">${esc(x.memo)}</div>` : ""}
       ${x.receipt_ids.length ? `<div class="thumbs">${x.receipt_ids.map((id) => { const r = rcpById(id); return r ? thumb(r.file_id) : ""; }).join("")}</div>` : ""}
       ${acct && !x.id.startsWith("tmp") ? `<p class="row"><button class="btn sub small" data-edl="${x.id}">✏️ 修正</button><button class="btn sub small" data-dell="${x.id}">削除</button></p>` : x.id.startsWith("tmp") ? '<p class="muted">保存中…</p>' : ""}
-    </div>`).join("") || '<p class="muted">この年の記録はまだありません。</p>'}`;
+    </div>`).join("") || `<p class="muted">${state.fy}年の記録はまだありません。${ledger.length ? "ほかの年の記録は、上の「収支」の横で年を切り替えると見られます。" : acct ? "「＋ 収支を記録」から登録すると、ここに出て、あとから修正できます。" : ""}</p>`}`;
 
-  if ($("#golist")) $("#golist").onclick = () => $("#ledlist").scrollIntoView({ block: "start" });
+  $("#golist").onclick = () => $("#ledlist").scrollIntoView({ block: "start" });
   // --- レシート一覧（開いたときだけ写真を読み込む）
   $("#rclist").ontoggle = (e) => { if (e.target.open === !!state.rcOpen) return; state.rcOpen = e.target.open; if (state.rcOpen) fillReceipts(); };
   if (state.rcOpen) fillReceipts();
