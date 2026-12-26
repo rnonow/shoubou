@@ -109,7 +109,11 @@ html{background:#f4f4f5}
 .dlgbtn{display:flex;gap:8px;margin-top:14px}
 .dlgbtn .btn{flex:1}
 #toast{z-index:30}
-.duerow{padding:10px 0;border-top:1px solid #eee}
+.duerow{padding:10px 12px;margin-top:8px;border:1px solid #ddd;border-left:6px solid #ccc;border-radius:8px}
+.duerow.done{background:#e8f5e9;border-color:#2e7d32}
+.duerow.part{background:#fff8e1;border-color:#f9a825}
+.duedone{display:inline-block;background:#2e7d32;color:#fff;font-weight:bold;padding:6px 12px;border-radius:8px;white-space:nowrap}
+.duerow.done .btn.sub{color:#555;border-color:#bbb;font-weight:normal}
 .duerow .row{margin-top:6px;justify-content:flex-end}
 .duewarn{background:#fff8e1;border:1px solid #f9a825;border-radius:8px;padding:10px;margin-bottom:10px}
 /* ---- 下のタブ：いま開いているものを色付け ---- */
@@ -118,7 +122,7 @@ nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 #newver{background:#fff3cd;padding:10px 16px;display:flex;gap:8px;align-items:center;justify-content:space-between}
 #newver a{text-decoration:none;white-space:nowrap}
 </style>
-<script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?>, VERSION: "a02cb4cdad" };</script>
+<script>window.APP_CONFIG = { MODE: "gas", APP_URL: <?= appUrl ?>, FOCUS_EVENT: <?= focusEvent ?>, TOKEN: <?= token ?>, INITIAL: <?= initial ?>, BOOT_ERROR: <?= bootError ?>, TEAM_NAME: <?= teamName ?>, VERSION: "25c05d51f0" };</script>
 </head><body>
 <header><span id="team">🚒 消防団</span><span id="who"></span></header>
 <div id="demo" hidden>お試しモード：データはこの端末だけに保存されます</div>
@@ -870,7 +874,9 @@ const sumType = (list, t) => list.filter((x) => x.type === t).reduce((s, x) => s
 const byDateAsc = (a, b) => (a.date + (a.created_at || a.updated_at || "")).localeCompare(b.date + (b.created_at || b.updated_at || ""));
 
 function duesStatus(fy) {
-  const D = state.data, per = ((D.dues || []).find((x) => x.fy === fy) || {}).amount || 0;
+  const D = state.data;
+  // その年の金額。まだ決めていない年は、それより前のいちばん近い年の金額を引き継ぐ（年が変わっても決め直さなくてよい）
+  const set = (D.dues || []).filter((x) => x.fy <= fy && x.amount > 0).sort((a, b) => b.fy - a.fy)[0], per = set ? set.amount : 0, perFrom = set ? set.fy : 0;
   const paid = {};
   (D.ledger || []).filter((x) => x.type === "income" && x.member_id && fyOf(x.date) === fy).forEach((x) => { (paid[x.member_id] = paid[x.member_id] || []).push(x); });
   const ids = [...D.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => m.id), ...Object.keys(paid).filter((id) => !D.members.some((m) => m.id === id))];
@@ -878,9 +884,9 @@ function duesStatus(fy) {
     const list = paid[id] || [], got = list.reduce((s, x) => s + x.amount, 0);
     return { id, list, got, state: !got ? "none" : per && got < per ? "part" : "done" };
   });
-  // 収支の記録から入れたなどで、だれの分か決まっていない活動費（どの団員も「済」にならないので知らせる）
+  // 収支の記録から入れたなどで、だれの分か決まっていない活動費（どの団員も「受領済み」にならないので知らせる）
   const unknown = (D.ledger || []).filter((x) => x.type === "income" && !x.member_id && x.category.trim() === DUES && fyOf(x.date) === fy);
-  return { per, unknown, rows, got: rows.reduce((s, r) => s + r.got, 0), done: rows.filter((r) => r.state === "done").length, count: D.members.length };
+  return { per, perFrom, unknown, rows, got: rows.reduce((s, r) => s + r.got, 0), done: rows.filter((r) => r.state === "done").length, count: D.members.length };
 }
 const memberOptions = () => state.data.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
 let receiptDraft = [];   // 団員がこれから送るレシート写真
@@ -940,7 +946,9 @@ function renderLedger() {
   const receipts = D.receipts || [];
   const bal = balances(ledger), balance = bal.cash + bal.bank;
   const nowFy = fyOf(new Date().toLocaleDateString("sv-SE"));
-  if (!state.fy) state.fy = nowFy;
+  // 開いたまま年をまたいだときも、「今の年」を見ていたなら新しい年に切り替える
+  if (!state.fy || (state.nowFy !== nowFy && state.fy === state.nowFy)) state.fy = nowFy;
+  state.nowFy = nowFy;
   const fys = [...new Set([nowFy, ...ledger.map((x) => fyOf(x.date))])].sort((a, b) => b - a);
   const inFy = ledger.filter((x) => fyOf(x.date) === state.fy);
   const cb = balances(ledger.filter((x) => fyOf(x.date) < state.fy));
@@ -970,14 +978,14 @@ function renderLedger() {
       <div class="rsvp" id="lacc">${accButtons(edType, edAcc)}</div>
       <label>金額（円）</label><input id="la" data-keep="no" inputmode="numeric" value="${esc(ed?.amount || "")}">
       <label>項目</label><input id="lc" data-keep="no" list="cats" value="${esc(ed?.category || "")}" placeholder="例：消耗品"><datalist id="cats">${CATEGORIES.map((c) => `<option value="${c}">`).join("")}</datalist>
-      <div id="lmemwrap" ${edType === "income" && ed?.category === DUES ? "" : "hidden"}><label>だれの${DUES}か（集金の「済」に数えます）</label><select id="lmem" data-keep="no"><option value="">選ばない</option>${payers.map((id) => `<option value="${esc(id)}" ${ed?.member_id === id ? "selected" : ""}>${esc(nameOf(id))}</option>`).join("")}</select></div>
+      <div id="lmemwrap" ${edType === "income" && ed?.category === DUES ? "" : "hidden"}><label>だれの${DUES}か（集金の「受領済み」に数えます）</label><select id="lmem" data-keep="no"><option value="">選ばない</option>${payers.map((id) => `<option value="${esc(id)}" ${ed?.member_id === id ? "selected" : ""}>${esc(nameOf(id))}</option>`).join("")}</select></div>
       <label>内容</label><input id="lm" data-keep="no" value="${esc(ed?.memo || "")}" placeholder="例：夜警用の電池">
       <label>レシート</label>
       <div class="thumbs">${(ed?.receipt_ids || []).map((id) => { const r = rcpById(id); return r ? `<span class="thumb" data-fid="${esc(r.file_id)}"><i>読み込み中…</i><img hidden><button data-unlink="${id}">×</button></span>` : ""; }).join("")}
         ${entryDraft.map((d, i) => `<span class="thumb"><img src="${d}"><button data-rme="${i}">×</button></span>`).join("")}</div>
       <input type="file" id="lf" accept="image/&#42;" multiple data-keep="no">
       <p class="row"><button class="btn" id="lbtn">${ed && ed.id ? "修正を保存" : "記録する"}</button>${ed ? `<button class="btn sub" id="lcancel">やめる</button>` : ""}</p></details>`;
-  const stateTag = { done: '<span class="tag yes">済</span>', part: '<span class="tag maybe">一部</span>', none: '<span class="tag none">未</span>' };
+  const stateTag = { done: '<span class="duedone">✓ 受領済み</span>', part: '<span class="tag maybe">一部だけ受領</span>', none: '<span class="tag none">未受領</span>' };
   $("#app").innerHTML = `
     <div class="card"><div class="muted">現在の残高</div><div class="big ${balance < 0 ? "neg" : ""}">${yen(balance)}</div>
       <table style="margin:4px 0 6px"><tr><td>💴 現金（手元の財布）</td><td class="n ${bal.cash < 0 ? "exp" : ""}">${yen(bal.cash)}</td></tr><tr><td>🏦 銀行</td><td class="n ${bal.bank < 0 ? "exp" : ""}">${yen(bal.bank)}</td></tr></table>
@@ -1015,13 +1023,13 @@ function renderLedger() {
         ${months.map((r) => `<tr><td>${r.m}月</td><td class="n inc">${r.inc ? yen(r.inc) : ""}</td><td class="n exp">${r.exp ? yen(r.exp) : ""}</td></tr>`).join("")}</table></details>` : ""}
     </div>
 
-    <details class="card" id="dues"><summary>👥 ${DUES}の集金（${state.fy}年）　${ds.per ? `${ds.done}/${ds.count}人 済` : "金額未設定"}</summary>
-      <p>1人あたり <b>${ds.per ? yen(ds.per) : "未設定"}</b>　集まった額 <b>${yen(ds.got)}</b>${ds.per ? `（予定 ${yen(ds.per * ds.count)}）` : ""}</p>
+    <details class="card" id="dues"><summary>👥 ${DUES}の集金（${state.fy}年）　${ds.per ? `${ds.done}/${ds.count}人 受領済み` : "金額未設定"}</summary>
+      <p>1人あたり <b>${ds.per ? yen(ds.per) : "未設定"}</b>${ds.per && ds.perFrom !== state.fy ? `<span class="muted">（${ds.perFrom}年と同じ）</span>` : ""}　集まった額 <b>${yen(ds.got)}</b>${ds.per ? `（予定 ${yen(ds.per * ds.count)}）` : ""}</p>
       ${acct ? `<div class="row"><input id="duea" data-keep="no" inputmode="numeric" placeholder="1人あたりの金額（例：5000）" value="${ds.per || ""}" style="flex:1"><button class="btn sub small" id="dueset">${ds.per ? "変更" : "決める"}</button></div>
-        <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を現金で受け取ったことになり、すぐ「済」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・銀行振込・別の日のときは「金額など」から。" : ""}</p>
-        ${ds.unknown.length ? `<div class="duewarn"><b>だれの分か決まっていない${DUES}が${ds.unknown.length}件あります</b><div class="muted">団員を選ぶと、その人が「済」になります。</div>
+        <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を現金で受け取ったことになり、その人の欄が緑色の「受領済み」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・銀行振込・別の日のときは「金額など」から。" : ""}<br>毎年1月1日に、全員が「未受領」に戻ります。前の年の記録は消えず、上の「収支」の年を切り替えると見られます。</p>
+        ${ds.unknown.length ? `<div class="duewarn"><b>だれの分か決まっていない${DUES}が${ds.unknown.length}件あります</b><div class="muted">団員を選ぶと、その人が「受領済み」になります。</div>
           ${ds.unknown.map((x) => `<div style="margin-top:8px">${esc(x.date)}　${yen(x.amount)}　${esc(x.memo)}${x.id.startsWith("tmp") ? "" : `<select data-duewho="${esc(x.id)}"><option value="">団員を選ぶ</option>${memberOptions()}</select>`}</div>`).join("")}</div>` : ""}` : ""}
-      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow"><div class="spread"><div>${label(r.id)}</div><div>${r.got ? yen(r.got) + " " : ""}${stateTag[r.state]}</div></div>
+      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow ${r.state}"><div class="spread"><div><b>${label(r.id)}</b>${r.got ? `<div class="muted">${yen(r.got)}　${esc(r.list.map((x) => x.date.slice(5).replace("-", "/")).sort().join("、"))}</div>` : ""}</div><div>${stateTag[r.state]}</div></div>
         ${acct ? `<div class="row">${can && r.state !== "done" ? `<button class="btn small" data-due="${r.id}">受け取った</button>${ds.per ? `<button class="btn sub small" data-due2="${r.id}">金額など</button>` : ""}` : ""}${saving ? '<span class="muted">保存中…</span>' : r.list.length ? `<button class="btn sub small" data-undue="${r.id}">取り消す</button>` : ""}</div>` : ""}</div>`; }).join("")}
     </details>
 
@@ -1138,10 +1146,10 @@ function renderLedger() {
     const receiveDues = (id, { amount, account, date }) => {
       const wait = saveEntry({ date, type: "income", account, member_id: id, amount, category: DUES, memo: nameOf(id) + "さん", receipt_ids: [], images: [] }, false);
       $("#dues").open = true;
-      wait.then(() => { const r = duesStatus(fyOf(date)).rows.find((x) => x.id === id); toast(nameOf(id) + "さん：" + yen(amount) + (r && r.state === "part" ? "を記録しました（あと" + yen(ds.per - r.got) + "）" : "を受け取り、済にしました")); }).catch(ignore);
+      wait.then(() => { const r = duesStatus(fyOf(date)).rows.find((x) => x.id === id); toast(nameOf(id) + "さん：" + yen(amount) + (r && r.state === "part" ? "を記録しました（あと" + yen(ds.per - r.got) + "）" : "を受領済みにしました")); }).catch(ignore);
     };
     const today = new Date().toLocaleDateString("sv-SE");
-    const dueDate = fyOf(today) === state.fy ? today : state.fy + "-01-01"; // 選んでいる年の中の日付にする
+    const dueDate = fyOf(today) === state.fy ? today : state.fy + "-12-31"; // 前の年を選んでいるときは、その年の最後の日にする
     const restOf = (id) => (ds.per ? Math.max(0, ds.per - ds.rows.find((r) => r.id === id).got) : 0);
 
     const receiveDetail = async (id) => {
@@ -1226,9 +1234,9 @@ table{border-collapse:collapse;width:100%;margin-bottom:6px}th,td{border:1px sol
 <tr><td>支出</td>${months.map(([, , e]) => `<td class="n">${e ? e.toLocaleString("ja-JP") : ""}</td>`).join("")}</tr></table>
 
 <h2>2. ${DUES}の集金状況</h2>
-<div>1人あたり ${ds.per ? yen(ds.per) : "（未設定）"}　／　納入済み ${ds.done}人（団員${ds.count}人）　／　集まった額 ${yen(ds.got)}${ds.per ? `（予定 ${yen(ds.per * ds.count)}）` : ""}</div>
+<div>1人あたり ${ds.per ? yen(ds.per) : "（未設定）"}　／　受領済み ${ds.done}人（団員${ds.count}人）　／　集まった額 ${yen(ds.got)}${ds.per ? `（予定 ${yen(ds.per * ds.count)}）` : ""}</div>
 <table><tr><th>団員</th><th>状況</th><th class="n">金額</th><th>受け取った日</th></tr>
-${ds.rows.map((r) => `<tr><td>${esc(nameOf(r.id))}</td><td>${{ done: "済", part: "一部", none: "未" }[r.state]}</td><td class="n">${r.got ? yen(r.got) : ""}</td><td>${r.list.map((x) => esc(x.date)).join("、")}</td></tr>`).join("")}</table>
+${ds.rows.map((r) => `<tr><td>${esc(nameOf(r.id))}</td><td>${{ done: "受領済み", part: "一部", none: "未受領" }[r.state]}</td><td class="n">${r.got ? yen(r.got) : ""}</td><td>${r.list.map((x) => esc(x.date)).join("、")}</td></tr>`).join("")}</table>
 
 <h2>3. 明細（${R.rows.length}件）</h2>
 <table><tr><th>No</th><th>日付</th><th>区分</th><th>場所</th><th>項目・内容</th><th class="n">収入</th><th class="n">支出</th><th class="n">現金残高</th><th class="n">銀行残高</th><th>領収</th></tr>

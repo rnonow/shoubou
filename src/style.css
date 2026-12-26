@@ -103,7 +103,11 @@ html{background:#f4f4f5}
 .dlgbtn{display:flex;gap:8px;margin-top:14px}
 .dlgbtn .btn{flex:1}
 #toast{z-index:30}
-.duerow{padding:10px 0;border-top:1px solid #eee}
+.duerow{padding:10px 12px;margin-top:8px;border:1px solid #ddd;border-left:6px solid #ccc;border-radius:8px}
+.duerow.done{background:#e8f5e9;border-color:#2e7d32}
+.duerow.part{background:#fff8e1;border-color:#f9a825}
+.duedone{display:inline-block;background:#2e7d32;color:#fff;font-weight:bold;padding:6px 12px;border-radius:8px;white-space:nowrap}
+.duerow.done .btn.sub{color:#555;border-color:#bbb;font-weight:normal}
 .duerow .row{margin-top:6px;justify-content:flex-end}
 .duewarn{background:#fff8e1;border:1px solid #f9a825;border-radius:8px;padding:10px;margin-bottom:10px}
 /* ---- 下のタブ：いま開いているものを色付け ---- */
