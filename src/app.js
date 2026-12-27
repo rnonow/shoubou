@@ -707,6 +707,9 @@ const CATEGORIES = ["活動費", "会費", "補助金", "寄付", "飲食", "消
 const DUES = "活動費"; // 団員から集める活動費の項目名
 const catList = () => (state.data.categories?.length ? state.data.categories : CATEGORIES); // 会計・管理者が決めた項目
 const findCat = (name) => catList().find((c) => normName(c) === normName(name));
+const OTHER = "その他";
+/** 画面やまとめに出す項目名。リストにない項目（前に自由に入力したもの・削除したもの）は「その他」として扱う。記録そのものは書き換えない */
+const catOf = (x) => { const c = String(x.category || "").trim(); return c ? findCat(c) || OTHER : ""; };
 const NEW_CAT = "__new__"; // 選択リストの「新しい項目を追加」の値
 const CAT_MAX = 20; // 項目名の文字数（サーバー側 MAX_CAT_LEN と合わせる）
 /** 項目名として使えるか確かめる。だめなら理由を出して null */
@@ -720,7 +723,7 @@ function readCat(v) {
 const editCats = (fn) => (d) => { d.categories = fn((d.categories?.length ? d.categories : CATEGORIES).slice()); };
 const addCat = (name) => mutate("cats.add", { name }, editCats((l) => l.concat(name)));
 const moveCat = (l, name, up) => { const i = l.indexOf(name), j = i + (up ? -1 : 1); if (i >= 0 && j >= 0 && j < l.length) [l[i], l[j]] = [l[j], l[i]]; return l; };
-const renameCat = (d, name, to, past) => { editCats((l) => l.map((c) => (c === name ? to : c)))(d); if (past) d.ledger.forEach((x) => { if (x.category.trim() === name) x.category = to; }); };
+const renameCat = (d, name, to, past) => { editCats((l) => l.map((c) => (c === name ? to : c)))(d); if (past) d.ledger.forEach((x) => { if (normName(x.category) === normName(name)) x.category = to; }); };
 // お金の場所：cash＝現金（手元の財布）、bank＝銀行。移動（transfer）のときは「出したほう」を表す
 const ACCOUNTS = { cash: "現金（手元）", bank: "銀行" };
 const accOf = (x) => (x.account === "bank" ? "bank" : "cash");
@@ -788,7 +791,7 @@ function fillReceipts() {
         <span class="tag ${RC_STATE[st][1]}">${RC_STATE[st][0]}</span> ${amount ? `<b>${yen(amount)}</b>` : ""}
         ${memo ? `<div>${esc(memo)}</div>` : ""}
         <div class="muted">${label(r.sent_by)}・${sent}</div>
-        ${x ? `<div class="muted">収支：${esc(x.date)} ${esc(x.category)} ${yen(x.amount)}</div>` : ""}
+        ${x ? `<div class="muted">収支：${esc(x.date)} ${esc(catOf(x))} ${yen(x.amount)}</div>` : ""}
         ${x ? `<button class="btn sub small" data-goto="${esc(x.id)}">収支の記録を見る</button>` : acct && st === "done" ? `<button class="btn sub small" data-undis="${esc(r.id)}">未処理に戻す</button>` : ""}</div></div>`;
     }).join("") || '<p class="muted">レシートはありません。</p>'}
     ${list.length > f.n ? `<p><button class="btn sub" id="rcmore">もっと見る（残り${list.length - f.n}枚）</button></p>` : ""}`;
@@ -837,10 +840,9 @@ function renderLedger() {
   const edInList = acct && !!ed?.id && inFy.some((x) => x.id === ed.id);
   const payers = D.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => m.id);
   if (ed?.member_id && !payers.includes(ed.member_id)) payers.push(ed.member_id); // 退団した人の分も残す
-  // 前からの記録などで、リストにない項目が付いているときは、その項目も選べるように残す
   const cats = catList();
-  const catOptions = (cur) => `<option value="">項目を選ぶ</option>${(!cur || cats.includes(cur) ? cats : [cur, ...cats]).map((c) => `<option value="${esc(c)}" ${c === cur ? "selected" : ""}>${esc(c)}</option>`).join("")}<option value="${NEW_CAT}">＋ 新しい項目を追加…</option>`;
-  const usedCats = [...new Set(ledger.map((x) => x.category.trim()).filter((c) => c && !findCat(c)))]; // 記録にあるのにリストにない項目
+  // リストにない項目の記録を直すときは「その他」と出す。選び直さなければ、元の項目名のまま保存する
+  const catOptions = (cur) => { const sel = findCat(cur); return `<option value="">項目を選ぶ</option>${cur && !sel ? `<option value="${esc(cur)}" selected>${OTHER}（元の項目：${esc(cur)}）</option>` : ""}${cats.map((c) => `<option value="${esc(c)}" ${c === sel ? "selected" : ""}>${esc(c)}</option>`).join("")}<option value="${NEW_CAT}">＋ 新しい項目を追加…</option>`; };
   const formHtml = () => `<details class="card" id="newl" ${ed ? "open" : ""}><summary>${ed && ed.id ? "✏️ 収支を修正" : "＋ 収支を記録（会計）"}</summary>
       <label>日付</label><input type="date" id="ld" data-keep="no" value="${esc(ed?.date || new Date().toLocaleDateString("sv-SE"))}">
       <div class="rsvp" id="ltype">${[["income", "収入", "yes"], ["expense", "支出", "no"], ["transfer", "移動", "maybe"]].map(([v, l, c]) => `<button class="${c} ${edType === v ? "on" : ""}" data-t="${v}">${l}</button>`).join("")}</div>
@@ -880,9 +882,8 @@ function renderLedger() {
     ${edInList ? "" : formHtml()}` : ""}
 
     ${acct ? `<details class="card" id="catset"><summary>🏷 項目の設定（${cats.length}個）</summary>
-      <p class="muted">ここで決めた項目が、収支を記録するときのリストに、この順番で出ます。</p>
+      <p class="muted">ここで決めた項目が、収支を記録するときのリストに、この順番で出ます。リストにない項目の記録は「${OTHER}」として表示・集計します。</p>
       <div class="row" style="flex-wrap:nowrap"><input id="catn" maxlength="${CAT_MAX}" placeholder="新しい項目（例：電気代）" style="flex:1;min-width:0"><button class="btn small" id="catadd" style="white-space:nowrap">追加</button></div>
-      ${usedCats.length ? `<div class="duewarn"><div class="muted">記録に使われていて、リストにない項目です。押すとリストに入ります。</div><div class="row" style="margin-top:6px">${usedCats.map((c) => `<button class="btn sub small" data-catuse="${esc(c)}">＋ ${esc(c)}</button>`).join("")}</div></div>` : ""}
       ${cats.map((c, i) => `<div class="catrow"><span>${esc(c)}</span><button class="btn sub small" data-catup="${esc(c)}" aria-label="${esc(c)}を上へ" ${i ? "" : "disabled"}>↑</button><button class="btn sub small" data-catdown="${esc(c)}" aria-label="${esc(c)}を下へ" ${i < cats.length - 1 ? "" : "disabled"}>↓</button>${c === DUES ? '<span class="muted catfix">変更不可</span>' : `<button class="btn sub small" data-catren="${esc(c)}">直す</button><button class="btn sub small" data-catdel="${esc(c)}">削除</button>`}</div>`).join("")}
       <p class="muted">「${DUES}」は集金の計算に使うため、名前の変更と削除はできません。</p></details>` : ""}
 
@@ -919,7 +920,7 @@ function renderLedger() {
     <h2 id="ledlist">📋 ${state.fy}年の記録（${inFy.length}件）</h2>
     ${acct && inFy.length ? '<p class="muted">まちがえたときは、その記録の「✏️ 修正」を押すと直せます。</p>' : ""}
     ${inFy.map((x) => edInList && x.id === ed.id ? formHtml() : `<div class="card" id="led_${esc(x.id)}">
-      <div class="spread"><div><span class="muted">${esc(x.date)}</span>　${esc(x.category) || ""} <span class="tag">${placeName(x)}</span></div><b class="${x.type === "income" ? "inc" : x.type === "expense" ? "exp" : ""}">${x.type === "income" ? "+" : x.type === "expense" ? "−" : "⇄ "}${yen(x.amount)}</b></div>
+      <div class="spread"><div><span class="muted">${esc(x.date)}</span>　${esc(catOf(x))} <span class="tag">${placeName(x)}</span></div><b class="${x.type === "income" ? "inc" : x.type === "expense" ? "exp" : ""}">${x.type === "income" ? "+" : x.type === "expense" ? "−" : "⇄ "}${yen(x.amount)}</b></div>
       ${x.member_id ? `<div class="muted" style="margin-top:4px">${label(x.member_id)}さんの${DUES}</div>` : ""}
       ${x.memo ? `<div style="margin-top:4px">${esc(x.memo)}</div>` : ""}
       ${x.receipt_ids.length ? `<div class="thumbs">${x.receipt_ids.map((id) => { const r = rcpById(id); return r ? thumb(r.file_id) : ""; }).join("")}</div>` : ""}
@@ -980,12 +981,11 @@ function renderLedger() {
     };
     $("#catadd").onclick = () => addToList($("#catn").value);
     $("#catn").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) addToList(e.target.value); };
-    document.querySelectorAll("[data-catuse]").forEach((b) => (b.onclick = () => addCat(b.dataset.catuse).catch(ignore)));
     const bindMove = (sel, key, up) => document.querySelectorAll(sel).forEach((b) => (b.onclick = () => { const name = b.dataset[key]; mutate("cats.move", { name, up }, editCats((l) => moveCat(l, name, up))).catch(ignore); }));
     bindMove("[data-catup]", "catup", true); bindMove("[data-catdown]", "catdown", false);
     document.querySelectorAll("[data-catren]").forEach((b) => (b.onclick = async () => {
-      const name = b.dataset.catren, n = ledger.filter((x) => x.category.trim() === name).length;
-      const v = await dialog(`${msgHtml("「" + name + "」の新しい名前")}<input id="dlgv" maxlength="${CAT_MAX}" value="${esc(name)}">${n ? `<label class="row" style="gap:6px;flex-wrap:nowrap"><input type="checkbox" id="dlgp" checked style="width:auto;margin:0"> これまでの記録（${n}件）の項目名も変える</label>` : ""}`,
+      const name = b.dataset.catren, n = ledger.filter((x) => normName(x.category) === normName(name)).length;
+      const v = await dialog(`${msgHtml("「" + name + "」の新しい名前")}<input id="dlgv" maxlength="${CAT_MAX}" value="${esc(name)}">${n ? `<label class="row" style="gap:6px;flex-wrap:nowrap"><input type="checkbox" id="dlgp" checked style="width:auto;margin:0"> これまでの記録（${n}件）の項目名も変える</label><p class="muted">チェックを外すと、これまでの記録は「${OTHER}」として扱います。</p>` : ""}`,
         [[null, "やめる", "sub"], ["ok", "決定"]], (box) => {
           const to = readCat(box.querySelector("#dlgv").value); if (!to) return;
           const same = findCat(to); if (same && same !== name) return void toast("同じ名前の項目がすでにあります");
@@ -997,7 +997,7 @@ function renderLedger() {
     }));
     document.querySelectorAll("[data-catdel]").forEach((b) => (b.onclick = async () => {
       const name = b.dataset.catdel;
-      if (!(await askYes("「" + name + "」をリストから削除しますか？\n（これまでの記録の項目名は、そのまま残ります）"))) return;
+      if (!(await askYes("「" + name + "」をリストから削除しますか？\n（これまでの記録は消えず、「" + OTHER + "」として表示・集計します。同じ名前をもう一度追加すると、元に戻ります）"))) return;
       mutate("cats.delete", { name }, editCats((l) => l.filter((c) => c !== name))).then(() => toast("「" + name + "」を削除しました")).catch(ignore);
     }));
     $("#lmem").onchange = (e) => {
@@ -1127,7 +1127,7 @@ function ledgerReportHtml(fy, withPhotos, imgSrc) {
   const exp = (list, a) => list.filter((x) => x.type === "expense" && (!a || accOf(x) === a)).reduce((s, x) => s + x.amount, 0);
   const tr = (list, a) => list.filter((x) => x.type === "transfer").reduce((s, x) => s + moves(x)[a], 0);
   const sign = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + yen(Math.abs(n));
-  const cats = (t) => { const m = {}; R.inFy.filter((x) => x.type === t).forEach((x) => (m[x.category || "（項目なし）"] = (m[x.category || "（項目なし）"] || 0) + x.amount)); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+  const cats = (t) => { const m = {}; R.inFy.filter((x) => x.type === t).forEach((x) => (m[catOf(x) || "（項目なし）"] = (m[catOf(x) || "（項目なし）"] || 0) + x.amount)); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
   const months = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => { const ms = R.inFy.filter((x) => Number(x.date.slice(5, 7)) === m); return [m, inc(ms), exp(ms)]; });
   const rcp = (id) => (D.receipts || []).find((r) => r.id === id);
   const today = new Date().toLocaleDateString("ja-JP");
@@ -1167,7 +1167,7 @@ ${ds.rows.map((r) => `<tr><td>${esc(nameOf(r.id))}</td><td>${{ done: "受領済�
 <table><tr><th>No</th><th>日付</th><th>区分</th><th>場所</th><th>項目・内容</th><th class="n">収入</th><th class="n">支出</th><th class="n">現金残高</th><th class="n">銀行残高</th><th>領収</th></tr>
 <tr><td></td><td></td><td colspan="5">前年からの繰越</td><td class="n">${yen(R.start.cash)}</td><td class="n">${yen(R.start.bank)}</td><td></td></tr>
 ${R.rows.map(({ no, x, cash, bank }) => `<tr><td class="n">${no}</td><td class="n">${esc(x.date.slice(5).replace("-", "/"))}</td><td style="white-space:nowrap">${typeName(x)}</td><td style="white-space:nowrap">${x.type === "transfer" ? placeName(x) : accOf(x) === "bank" ? "銀行" : "現金"}</td>
-<td>${esc(x.category)}${x.category && x.memo ? "：" : ""}${esc(x.memo)}${x.type === "transfer" ? `（${yen(x.amount)}）` : ""}</td>
+<td>${esc(catOf(x))}${catOf(x) && x.memo ? "：" : ""}${esc(x.memo)}${x.type === "transfer" ? `（${yen(x.amount)}）` : ""}</td>
 <td class="n inc">${x.type === "income" ? yen(x.amount) : ""}</td><td class="n exp">${x.type === "expense" ? yen(x.amount) : ""}</td>
 <td class="n">${yen(cash)}</td><td class="n">${yen(bank)}</td><td class="n">${x.receipt_ids.length ? x.receipt_ids.length + "枚" : ""}</td></tr>`).join("")}
 <tr class="tot"><td></td><td></td><td colspan="3">合計・年末残高</td><td class="n">${yen(inc(R.inFy))}</td><td class="n">${yen(exp(R.inFy))}</td><td class="n">${yen(R.end.cash)}</td><td class="n">${yen(R.end.bank)}</td><td></td></tr></table>
@@ -1175,7 +1175,7 @@ ${R.rows.map(({ no, x, cash, bank }) => `<tr><td class="n">${no}</td><td class="
 <h2>確認欄</h2>
 <table class="sign"><tr><th>会計</th><th>監査</th><th>監査</th><th>団長・部長</th></tr><tr><td></td><td></td><td></td><td></td></tr></table>
 ${photos.length ? `<h2 style="page-break-before:always">4. レシート・領収書の写真</h2>
-${photos.map(({ no, x }) => `<div class="ph"><div><b>No.${no}</b>　${esc(x.date)}　${esc(x.category)} ${esc(x.memo)}　${x.type === "income" ? "+" : x.type === "expense" ? "−" : ""}${yen(x.amount)}</div>
+${photos.map(({ no, x }) => `<div class="ph"><div><b>No.${no}</b>　${esc(x.date)}　${esc(catOf(x))} ${esc(x.memo)}　${x.type === "income" ? "+" : x.type === "expense" ? "−" : ""}${yen(x.amount)}</div>
 ${x.receipt_ids.map((id) => { const r = rcp(id); const src = r && imgSrc(r.file_id); return src ? `<img src="${src}">` : ""; }).join("")}</div>`).join("")}` : ""}
 </body></html>`;
 }
@@ -1212,7 +1212,7 @@ function exportLedgerCsv(fy) {
   const R = fyReport(fy), q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
   const lines = [["No", "日付", "区分", "お金の場所", "項目", "内容", "団員", "収入", "支出", "現金残高", "銀行残高", "合計残高", "レシート枚数"]];
   lines.push(["", "", "繰越", "", "", "前年からの繰越", "", "", "", R.start.cash, R.start.bank, R.start.cash + R.start.bank, ""]);
-  R.rows.forEach(({ no, x, cash, bank }) => lines.push([no, x.date, typeName(x), placeName(x), x.category, x.memo, x.member_id ? nameOf(x.member_id) : "",
+  R.rows.forEach(({ no, x, cash, bank }) => lines.push([no, x.date, typeName(x), placeName(x), catOf(x), x.memo, x.member_id ? nameOf(x.member_id) : "",
     x.type === "income" ? x.amount : "", x.type === "expense" ? x.amount : "", cash, bank, cash + bank, x.receipt_ids.length || ""]));
   lines.push(["", "", "合計", "", "", "年末の残高", "", sumType(R.inFy, "income"), sumType(R.inFy, "expense"), R.end.cash, R.end.bank, R.end.cash + R.end.bank, ""]);
   const csv = "﻿" + lines.map((l) => l.map(q).join(",")).join("\r\n"); // 先頭の印（BOM）があるとExcelで文字化けしない

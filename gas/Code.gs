@@ -476,7 +476,7 @@ function mutate_(action, b, token) {
       if (b.past) {
         var lrows = rows_('ledger');
         if (lrows.length) sheet_('ledger').getRange(2, SHEETS.ledger.indexOf('category') + 1, lrows.length, 1).setNumberFormat('@')
-          .setValues(lrows.map(function (x) { return [x.category.trim() === b.name ? toName : x.category]; }));
+          .setValues(lrows.map(function (x) { return [normName_(x.category) === normName_(b.name) ? toName : x.category]; }));
       }
       return { ok: true };
 
@@ -486,7 +486,7 @@ function mutate_(action, b, token) {
       if (mi < 0 || mj < 0 || mj >= cm.length) return { ok: true };
       cm[mi] = cm[mj]; cm[mj] = b.name; saveCats_(cm); return { ok: true };
 
-    case 'cats.delete': // リストから外すだけ。これまでの記録の項目名は残る
+    case 'cats.delete': // リストから外すだけ。これまでの記録の項目名は書き換えない（画面では「その他」として扱う）
       requireAccount_(me, members);
       if (b.name === DUES) fail_('「' + DUES + '」は集金の計算に使うため、削除できません。');
       saveCats_(catNames_(rows_('cats')).filter(function (n) { return n !== b.name; })); return { ok: true };
