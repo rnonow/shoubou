@@ -18,9 +18,13 @@ var SHEETS = {
   // member_id：活動費を払った団員（活動費の行だけ）
   receipts:  ['id', 'file_id', 'amount', 'memo', 'sent_by', 'sent_at', 'status', 'entry_id'],
   dues:      ['fy', 'amount', 'updated_at'], // 年ごとの活動費（1人あたりの金額）。fy は西暦の年（1月〜12月）
+  cats:      ['name'], // 収支簿の項目（上から順に、入力のときのリストに出る）。1件も無ければ DEFAULT_CATS を使う
 };
-var SHEET_NAMES = { members: '団員', dispatches: '出動記録', events: 'イベント', rsvps: '出欠', notices: 'お知らせ', ledger: '収支簿', receipts: 'レシート', dues: '活動費' };
+var SHEET_NAMES = { members: '団員', dispatches: '出動記録', events: 'イベント', rsvps: '出欠', notices: 'お知らせ', ledger: '収支簿', receipts: 'レシート', dues: '活動費', cats: '項目' };
 var SETTINGS = '設定';
+var DUES = '活動費'; // 集金の計算に使う項目なので、名前の変更・削除はできない（画面側 DUES と合わせる）
+var DEFAULT_CATS = [DUES, '会費', '補助金', '寄付', '飲食', '消耗品', '備品', '燃料・交通費', '慶弔', 'その他']; // 画面側 CATEGORIES と合わせる
+var MAX_CATS = 50, MAX_CAT_LEN = 20;
 var ROLES = ['部長', '副部長', '班長', '会計']; // 各1人まで
 
 /** 最初に1回だけ実行する：シートを作る */
@@ -143,7 +147,7 @@ var MAX_DEVICES = 5;
 // ---------- 画面から呼ばれる入口 ----------
 // 画面は action='sync' で全データを1回で受け取り、変更系の操作も最新の全データを返す。
 // 読み取りはキャッシュ（CacheService）から返すので、スプレッドシートを毎回読まない。
-var CACHE_KEY = 'snapshot_v7';
+var CACHE_KEY = 'snapshot_v8';
 var STAMP_KEY = 'snapshot_stamp'; // 書き込みのたびに変わる印。読んでいる間に書き込みがあったかどうかを見分ける
 
 function api(action, body, token) {
@@ -198,7 +202,7 @@ function load_(fresh) {
   var stamp = cache.get(STAMP_KEY);
   var d = {
     members: rows_('members'), events: rows_('events'), rsvps: rows_('rsvps'), dispatches: rows_('dispatches'), notices: rows_('notices'),
-    ledger: rows_('ledger'), receipts: rows_('receipts'), dues: rows_('dues'),
+    ledger: rows_('ledger'), receipts: rows_('receipts'), dues: rows_('dues'), cats: rows_('cats'),
     join_code: setting_(1), team_name: setting_(2),
   };
   var json = JSON.stringify(d);
@@ -243,6 +247,7 @@ function sync_(token, snap) {
       return { id: r.id, file_id: r.file_id, amount: r.amount ? Number(r.amount) : null, memo: r.memo, sent_by: r.sent_by, sent_at: r.sent_at, status: r.status, entry_id: r.entry_id };
     }),
     dues: (d.dues || []).map(function (x) { return { fy: Number(x.fy), amount: Number(x.amount) || 0 }; }),
+    categories: catNames_(d.cats),
     can_account: canAccount_(me, d.members),
     team_name: d.team_name,
     app_version: typeof APP_VERSION === 'undefined' ? '' : APP_VERSION, // 画面の版（Version.gs）
@@ -453,6 +458,39 @@ function mutate_(action, b, token) {
       if (due) update_('dues', due._row, dueRow); else append_('dues', dueRow);
       return { ok: true };
 
+    // 収支の項目（入力のときに選ぶリスト）
+    case 'cats.add':
+      requireAccount_(me, members);
+      var cats = catNames_(rows_('cats')), addName = cleanCat_(b.name);
+      if (hasCat_(cats, addName)) return { ok: true }; // 送り直しても二重にならない
+      if (cats.length >= MAX_CATS) fail_('項目は' + MAX_CATS + '個までです。');
+      saveCats_(cats.concat(addName)); return { ok: true };
+
+    case 'cats.rename': // past が true なら、これまでの記録の項目名もそろえて変える
+      requireAccount_(me, members);
+      var cr = catNames_(rows_('cats')), toName = cleanCat_(b.to), ci = cr.indexOf(b.name);
+      if (b.name === DUES) fail_('「' + DUES + '」は集金の計算に使うため、変更できません。');
+      if (ci < 0) fail_('項目が見つかりません。');
+      if (hasCat_(cr.filter(function (n) { return n !== b.name; }), toName)) fail_('同じ名前の項目がすでにあります。');
+      cr[ci] = toName; saveCats_(cr);
+      if (b.past) {
+        var lrows = rows_('ledger');
+        if (lrows.length) sheet_('ledger').getRange(2, SHEETS.ledger.indexOf('category') + 1, lrows.length, 1).setNumberFormat('@')
+          .setValues(lrows.map(function (x) { return [x.category.trim() === b.name ? toName : x.category]; }));
+      }
+      return { ok: true };
+
+    case 'cats.move': // 並び順を1つ上（下）へ
+      requireAccount_(me, members);
+      var cm = catNames_(rows_('cats')), mi = cm.indexOf(b.name), mj = mi + (b.up ? -1 : 1);
+      if (mi < 0 || mj < 0 || mj >= cm.length) return { ok: true };
+      cm[mi] = cm[mj]; cm[mj] = b.name; saveCats_(cm); return { ok: true };
+
+    case 'cats.delete': // リストから外すだけ。これまでの記録の項目名は残る
+      requireAccount_(me, members);
+      if (b.name === DUES) fail_('「' + DUES + '」は集金の計算に使うため、削除できません。');
+      saveCats_(catNames_(rows_('cats')).filter(function (n) { return n !== b.name; })); return { ok: true };
+
     case 'ledger.delete': // レシートは消さずに「未処理」に戻す
       requireAccount_(me, members);
       var ld = rows_('ledger').filter(function (x) { return x.id === b.id; })[0];
@@ -591,6 +629,26 @@ function canAccount_(me, members) {
   return !!me && (me.role === '会計' || me.is_admin === 'true');
 }
 function requireAccount_(me, members) { if (!canAccount_(me, members)) fail_('収支簿を編集できるのは会計の人と管理者だけです。'); }
+// ---------- 収支簿の項目 ----------
+/** 項目名の一覧。シートを手で直しても困らないよう、空欄と重複は除き、「活動費」は必ず入れる */
+function catNames_(rows) {
+  var out = [];
+  (rows || []).forEach(function (r) { var n = String(r.name || '').trim(); if (n && !hasCat_(out, n)) out.push(n); });
+  if (!out.length) return DEFAULT_CATS.slice();
+  return out.indexOf(DUES) < 0 ? [DUES].concat(out) : out;
+}
+function hasCat_(list, name) { return list.some(function (n) { return normName_(n) === normName_(name); }); }
+function cleanCat_(v) {
+  var n = String(v || '').trim();
+  if (!normName_(n)) fail_('項目の名前を入れてください。');
+  if (n.length > MAX_CAT_LEN) fail_('項目の名前は' + MAX_CAT_LEN + '文字までです。');
+  return n;
+}
+function saveCats_(names) {
+  var sh = sheet_('cats'), old = sh.getLastRow() - 1;
+  sh.getRange(2, 1, names.length, 1).setNumberFormat('@').setValues(names.map(function (n) { return [n]; }));
+  if (old > names.length) sh.getRange(names.length + 2, 1, old - names.length, 1).clearContent();
+}
 function cleanAmount_(v, optional) {
   var s = String(v == null ? '' : v).normalize('NFKC').replace(/[,円¥\s]/g, '');
   if (!s) { if (optional) return ''; fail_('金額を入れてください。'); }

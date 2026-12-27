@@ -121,6 +121,12 @@ nav button{border-top:4px solid transparent;color:#555}
 nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 #newver{background:#fff3cd;padding:10px 16px;display:flex;gap:8px;align-items:center;justify-content:space-between}
 #newver a{text-decoration:none;white-space:nowrap}
+/* ---- 収支の項目の設定 ---- */
+.catrow{display:flex;align-items:center;gap:6px;padding:8px 0;border-top:1px solid #eee}
+.catrow>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.catrow .btn{padding:8px 10px;white-space:nowrap}
+.catrow .btn:disabled{opacity:.3}
+.catfix{width:98px;text-align:center}
 </style>
 <script>window.APP_CONFIG = { MODE: "demo", TEAM_NAME: "消防団" };</script>
 </head><body>
@@ -291,6 +297,10 @@ function mock(action, b) {
         db.receipts.forEach((r) => { if (ids.includes(r.id)) { r.status = "linked"; r.entry_id = row.id; } else if (r.entry_id === row.id) { r.status = "pending"; r.entry_id = ""; } });
         result = { id: row.id }; break; }
       case "dues.set": db.dues = (db.dues || []).filter((x) => x.fy !== Number(b.fy)).concat({ fy: Number(b.fy), amount: Number(b.amount) }); break;
+      case "cats.add": editCats((l) => (l.includes(b.name) ? l : l.concat(b.name)))(db); break;
+      case "cats.rename": renameCat(db, b.name, b.to, b.past); break;
+      case "cats.move": editCats((l) => moveCat(l, b.name, b.up))(db); break;
+      case "cats.delete": editCats((l) => l.filter((c) => c !== b.name))(db); break;
       case "ledger.delete": db.ledger = db.ledger.filter((x) => x.id !== b.id); db.receipts.forEach((r) => { if (r.entry_id === b.id) { r.status = "pending"; r.entry_id = ""; } }); break;
       case "members.remove": db.members = db.members.filter((m) => m.id !== b.id); break;
       case "dispatches.add": {
@@ -313,7 +323,7 @@ function mock(action, b) {
     localStorage.demoDB = JSON.stringify(db);
   }
   if (!me) return { me: null };
-  return JSON.parse(JSON.stringify({ me, members: db.members, events: db.events, dispatches: db.dispatches, notices: db.notices || [], ledger: db.ledger, receipts: db.receipts, dues: db.dues || [], can_account: true, join_code: db.code, result }));
+  return JSON.parse(JSON.stringify({ me, members: db.members, events: db.events, dispatches: db.dispatches, notices: db.notices || [], ledger: db.ledger, receipts: db.receipts, dues: db.dues || [], categories: db.categories || CATEGORIES, can_account: true, join_code: db.code, result }));
 }
 function seed() {
   const names = ["佐藤", "鈴木", "高橋", "田中", "伊藤", "渡辺", "山本"];
@@ -854,8 +864,24 @@ function renderNotices() {
 // ---------- 収支簿 ----------
 const yen = (n) => "¥" + Number(n || 0).toLocaleString("ja-JP");
 const fyOf = (date) => Number(date.slice(0, 4)); // 収支簿は1月〜12月で区切る（変数名の fy は「その年」の意味）
-const CATEGORIES = ["活動費", "会費", "補助金", "寄付", "飲食", "消耗品", "備品", "燃料・交通費", "慶弔", "その他"];
+const CATEGORIES = ["活動費", "会費", "補助金", "寄付", "飲食", "消耗品", "備品", "燃料・交通費", "慶弔", "その他"]; // 最初に入っている項目（サーバー側 DEFAULT_CATS と合わせる）
 const DUES = "活動費"; // 団員から集める活動費の項目名
+const catList = () => (state.data.categories?.length ? state.data.categories : CATEGORIES); // 会計・管理者が決めた項目
+const findCat = (name) => catList().find((c) => normName(c) === normName(name));
+const NEW_CAT = "__new__"; // 選択リストの「新しい項目を追加」の値
+const CAT_MAX = 20; // 項目名の文字数（サーバー側 MAX_CAT_LEN と合わせる）
+
+function readCat(v) {
+  const n = String(v || "").trim();
+  if (!normName(n)) return toast("項目の名前を入れてください"), null;
+  if (n.length > CAT_MAX) return toast("項目の名前は" + CAT_MAX + "文字までです"), null;
+  return n;
+}
+
+const editCats = (fn) => (d) => { d.categories = fn((d.categories?.length ? d.categories : CATEGORIES).slice()); };
+const addCat = (name) => mutate("cats.add", { name }, editCats((l) => l.concat(name)));
+const moveCat = (l, name, up) => { const i = l.indexOf(name), j = i + (up ? -1 : 1); if (i >= 0 && j >= 0 && j < l.length) [l[i], l[j]] = [l[j], l[i]]; return l; };
+const renameCat = (d, name, to, past) => { editCats((l) => l.map((c) => (c === name ? to : c)))(d); if (past) d.ledger.forEach((x) => { if (x.category.trim() === name) x.category = to; }); };
 // お金の場所：cash＝現金（手元の財布）、bank＝銀行。移動（transfer）のときは「出したほう」を表す
 const ACCOUNTS = { cash: "現金（手元）", bank: "銀行" };
 const accOf = (x) => (x.account === "bank" ? "bank" : "cash");
@@ -972,13 +998,17 @@ function renderLedger() {
   const edInList = acct && !!ed?.id && inFy.some((x) => x.id === ed.id);
   const payers = D.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => m.id);
   if (ed?.member_id && !payers.includes(ed.member_id)) payers.push(ed.member_id); // 退団した人の分も残す
+  // 前からの記録などで、リストにない項目が付いているときは、その項目も選べるように残す
+  const cats = catList();
+  const catOptions = (cur) => `<option value="">項目を選ぶ</option>${(!cur || cats.includes(cur) ? cats : [cur, ...cats]).map((c) => `<option value="${esc(c)}" ${c === cur ? "selected" : ""}>${esc(c)}</option>`).join("")}<option value="${NEW_CAT}">＋ 新しい項目を追加…</option>`;
+  const usedCats = [...new Set(ledger.map((x) => x.category.trim()).filter((c) => c && !findCat(c)))]; // 記録にあるのにリストにない項目
   const formHtml = () => `<details class="card" id="newl" ${ed ? "open" : ""}><summary>${ed && ed.id ? "✏️ 収支を修正" : "＋ 収支を記録（会計）"}</summary>
       <label>日付</label><input type="date" id="ld" data-keep="no" value="${esc(ed?.date || new Date().toLocaleDateString("sv-SE"))}">
       <div class="rsvp" id="ltype">${[["income", "収入", "yes"], ["expense", "支出", "no"], ["transfer", "移動", "maybe"]].map(([v, l, c]) => `<button class="${c} ${edType === v ? "on" : ""}" data-t="${v}">${l}</button>`).join("")}</div>
       <label id="lacclabel">${edType === "transfer" ? "移動の向き（銀行への預け入れ・銀行からの引き出し）" : "お金の場所"}</label>
       <div class="rsvp" id="lacc">${accButtons(edType, edAcc)}</div>
       <label>金額（円）</label><input id="la" data-keep="no" inputmode="numeric" value="${esc(ed?.amount || "")}">
-      <label>項目</label><input id="lc" data-keep="no" list="cats" value="${esc(ed?.category || "")}" placeholder="例：消耗品"><datalist id="cats">${CATEGORIES.map((c) => `<option value="${c}">`).join("")}</datalist>
+      <label>項目</label><select id="lc" data-keep="no">${catOptions(ed?.category || "")}</select>
       <div id="lmemwrap" ${edType === "income" && ed?.category === DUES ? "" : "hidden"}><label>だれの${DUES}か（集金の「受領済み」に数えます）</label><select id="lmem" data-keep="no"><option value="">選ばない</option>${payers.map((id) => `<option value="${esc(id)}" ${ed?.member_id === id ? "selected" : ""}>${esc(nameOf(id))}</option>`).join("")}</select></div>
       <label>内容</label><input id="lm" data-keep="no" value="${esc(ed?.memo || "")}" placeholder="例：夜警用の電池">
       <label>レシート</label>
@@ -1009,6 +1039,13 @@ function renderLedger() {
     </div>
 
     ${edInList ? "" : formHtml()}` : ""}
+
+    ${acct ? `<details class="card" id="catset"><summary>🏷 項目の設定（${cats.length}個）</summary>
+      <p class="muted">ここで決めた項目が、収支を記録するときのリストに、この順番で出ます。</p>
+      <div class="row" style="flex-wrap:nowrap"><input id="catn" maxlength="${CAT_MAX}" placeholder="新しい項目（例：電気代）" style="flex:1;min-width:0"><button class="btn small" id="catadd" style="white-space:nowrap">追加</button></div>
+      ${usedCats.length ? `<div class="duewarn"><div class="muted">記録に使われていて、リストにない項目です。押すとリストに入ります。</div><div class="row" style="margin-top:6px">${usedCats.map((c) => `<button class="btn sub small" data-catuse="${esc(c)}">＋ ${esc(c)}</button>`).join("")}</div></div>` : ""}
+      ${cats.map((c, i) => `<div class="catrow"><span>${esc(c)}</span><button class="btn sub small" data-catup="${esc(c)}" aria-label="${esc(c)}を上へ" ${i ? "" : "disabled"}>↑</button><button class="btn sub small" data-catdown="${esc(c)}" aria-label="${esc(c)}を下へ" ${i < cats.length - 1 ? "" : "disabled"}>↓</button>${c === DUES ? '<span class="muted catfix">変更不可</span>' : `<button class="btn sub small" data-catren="${esc(c)}">直す</button><button class="btn sub small" data-catdel="${esc(c)}">削除</button>`}</div>`).join("")}
+      <p class="muted">「${DUES}」は集金の計算に使うため、名前の変更と削除はできません。</p></details>` : ""}
 
     <details class="card" id="rclist" ${state.rcOpen ? "open" : ""}><summary>🧾 ${acct ? "レシート一覧" : "自分が送ったレシート"}（${receiptList().length}枚）</summary><div id="rcbody"></div></details>
 
@@ -1085,7 +1122,45 @@ function renderLedger() {
     // 入力した内容はその都度覚えておく（裏の自動更新で画面が書き直されても、入力が元に戻らないように）
     const keepForm = () => { editing = { ...(editing || {}), date: $("#ld").value, type, account: acc, amount: $("#la").value, category: $("#lc").value, memo: $("#lm").value, member_id: $("#lmem").value, receipt_ids: editing?.receipt_ids || [] }; };
     const showPayer = () => ($("#lmemwrap").hidden = !(type === "income" && $("#lc").value.trim() === DUES)); // だれの分かは、活動費の収入のときだけ
-    $("#newl").oninput = (e) => { if (["ld", "la", "lc", "lm"].includes(e.target.id)) { showPayer(); keepForm(); } };
+    $("#newl").oninput = (e) => { if (["ld", "la", "lm"].includes(e.target.id)) keepForm(); };
+    $("#lc").onchange = async (e) => {
+      if (e.target.value !== NEW_CAT) { showPayer(); return keepForm(); }
+      e.target.value = editing?.category || ""; showPayer(); keepForm(); // 追加をやめたときは、元の項目のまま
+      const v = await askText("新しい項目の名前（次からリストに出ます）"), name = v === null ? null : readCat(v);
+      if (!name) return;
+      const had = findCat(name);
+      editing = { ...editing, category: had || name };
+      if (had) render(); else addCat(name).then(() => toast("「" + name + "」をリストに追加しました")).catch(ignore);
+    };
+    // --- 項目の設定
+    const addToList = (v) => {
+      const name = readCat(v); if (!name) return;
+      if (findCat(name)) return toast("同じ名前の項目がすでにあります");
+      $("#catn").value = "";
+      addCat(name).then(() => toast("「" + name + "」を追加しました")).catch(ignore);
+    };
+    $("#catadd").onclick = () => addToList($("#catn").value);
+    $("#catn").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) addToList(e.target.value); };
+    document.querySelectorAll("[data-catuse]").forEach((b) => (b.onclick = () => addCat(b.dataset.catuse).catch(ignore)));
+    const bindMove = (sel, key, up) => document.querySelectorAll(sel).forEach((b) => (b.onclick = () => { const name = b.dataset[key]; mutate("cats.move", { name, up }, editCats((l) => moveCat(l, name, up))).catch(ignore); }));
+    bindMove("[data-catup]", "catup", true); bindMove("[data-catdown]", "catdown", false);
+    document.querySelectorAll("[data-catren]").forEach((b) => (b.onclick = async () => {
+      const name = b.dataset.catren, n = ledger.filter((x) => x.category.trim() === name).length;
+      const v = await dialog(`${msgHtml("「" + name + "」の新しい名前")}<input id="dlgv" maxlength="${CAT_MAX}" value="${esc(name)}">${n ? `<label class="row" style="gap:6px;flex-wrap:nowrap"><input type="checkbox" id="dlgp" checked style="width:auto;margin:0"> これまでの記録（${n}件）の項目名も変える</label>` : ""}`,
+        [[null, "やめる", "sub"], ["ok", "決定"]], (box) => {
+          const to = readCat(box.querySelector("#dlgv").value); if (!to) return;
+          const same = findCat(to); if (same && same !== name) return void toast("同じ名前の項目がすでにあります");
+          return { to, past: !!box.querySelector("#dlgp")?.checked };
+        });
+      if (!v || v.to === name) return;
+      if (editing?.category === name && (v.past || !editing.id)) editing.category = v.to; // 入力中の収支にも反映
+      mutate("cats.rename", { name, ...v }, (d) => renameCat(d, name, v.to, v.past)).then(() => toast("「" + v.to + "」に直しました")).catch(ignore);
+    }));
+    document.querySelectorAll("[data-catdel]").forEach((b) => (b.onclick = async () => {
+      const name = b.dataset.catdel;
+      if (!(await askYes("「" + name + "」をリストから削除しますか？\n（これまでの記録の項目名は、そのまま残ります）"))) return;
+      mutate("cats.delete", { name }, editCats((l) => l.filter((c) => c !== name))).then(() => toast("「" + name + "」を削除しました")).catch(ignore);
+    }));
     $("#lmem").onchange = (e) => {
       const old = editing?.member_id, now = e.target.value;
       if (old && now && $("#lm").value === nameOf(old) + "さん") $("#lm").value = nameOf(now) + "さん"; // 自動で入った名前もそろえる
