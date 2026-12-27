@@ -115,3 +115,9 @@ nav button{border-top:4px solid transparent;color:#555}
 nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 #newver{background:#fff3cd;padding:10px 16px;display:flex;gap:8px;align-items:center;justify-content:space-between}
 #newver a{text-decoration:none;white-space:nowrap}
+/* ---- 収支の項目の設定 ---- */
+.catrow{display:flex;align-items:center;gap:6px;padding:8px 0;border-top:1px solid #eee}
+.catrow>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.catrow .btn{padding:8px 10px;white-space:nowrap}
+.catrow .btn:disabled{opacity:.3}
+.catfix{width:98px;text-align:center}
