@@ -417,7 +417,7 @@ function boot() {
   if (DEMO) $("#demo").hidden = false;
   const focus = CFG.FOCUS_EVENT || new URLSearchParams(location.search).get("event");
   if (focus) { state.focusEvent = String(focus); state.tab = "events"; }
-  document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; state.focusEvent = null; state.prefill = null; render(); window.scrollTo(0, 0); }));
+  document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; state.ledOpen = state.rcOpen = false; state.focusEvent = null; state.prefill = null; render(); window.scrollTo(0, 0); }));
   if (!token) return showJoin();
   if (!CFG.TOKEN) setToken(token); // 端末内にだけ残っていた登録をURLにも反映
   else try { localStorage.setItem(TOKEN_KEY, token); } catch {}
@@ -969,7 +969,7 @@ function fillReceipts() {
   if ($("#rcmore")) $("#rcmore").onclick = () => { f.n += RC_PAGE; fillReceipts(); };
   box.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => {
     const x = state.data.ledger.find((y) => y.id === b.dataset.goto); if (!x) return;
-    state.fy = fyOf(x.date); render();
+    state.fy = fyOf(x.date); state.ledOpen = true; render();
     document.getElementById("led_" + x.id)?.scrollIntoView({ block: "center" });
   }));
   box.querySelectorAll("[data-undis]").forEach((b) => (b.onclick = () => {
@@ -1006,7 +1006,7 @@ function renderLedger() {
   const accButtons = (cur) => ACC_KEYS.map((k) => `<button class="maybe ${cur === k ? "on" : ""}" data-a="${k}">${ACC_ICON[k]} ${ACCOUNTS[k].replace("（", "<br>（")}</button>`).join("");
   const accLabel = (type) => (type === "transfer" ? "どこから（お金を出したほう）" : "お金の場所");
   // 修正中の行が一覧に出ていれば、その場所に入力欄を出す（出ていなければ上の「収支を記録」の場所）
-  const edInList = acct && !!ed?.id && inFy.some((x) => x.id === ed.id);
+  const edInList = acct && !!state.ledOpen && !!ed?.id && inFy.some((x) => x.id === ed.id);
   const payers = D.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => m.id);
   if (ed?.member_id && !payers.includes(ed.member_id)) payers.push(ed.member_id); // 退団した人の分も残す
   const cats = catList();
@@ -1076,7 +1076,7 @@ function renderLedger() {
         <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を手元の現金で受け取ったことになり、その人の欄が緑色の「受領済み」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・金庫に入れた・銀行振込・別の日のときは「金額など」から。" : ""}<br>毎年1月1日に、全員が「未受領」に戻ります。前の年の記録は消えず、上の「収支」の年を切り替えると見られます。</p>
         ${ds.unknown.length ? `<div class="duewarn"><b>だれの分か決まっていない${DUES}が${ds.unknown.length}件あります</b><div class="muted">団員を選ぶと、その人が「受領済み」になります。</div>
           ${ds.unknown.map((x) => `<div style="margin-top:8px">${esc(x.date)}　${yen(x.amount)}　${esc(x.memo)}${x.id.startsWith("tmp") ? "" : `<select data-duewho="${esc(x.id)}"><option value="">団員を選ぶ</option>${memberOptions()}</select>`}</div>`).join("")}</div>` : ""}` : ""}
-      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow ${r.state}"><div class="spread"><div><b>${label(r.id)}</b>${r.got ? `<div class="muted">${yen(r.got)}　${esc(r.list.map((x) => x.date.slice(5).replace("-", "/")).sort().join("、"))}</div>` : ""}${ds.per && r.got > ds.per ? `<div class="exp">1人分より多く記録されています（${r.list.length}件）。二重なら、下の一覧でよぶんな記録を「削除」してください。</div>` : ""}</div><div>${stateTag[r.state]}</div></div>
+      ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow ${r.state}"><div class="spread"><div><b>${label(r.id)}</b>${r.got ? `<div class="muted">${yen(r.got)}　${esc(r.list.map((x) => x.date.slice(5).replace("-", "/")).sort().join("、"))}</div>` : ""}${ds.per && r.got > ds.per ? `<div class="exp">1人分より多く記録されています（${r.list.length}件）。二重なら、「記録を見る」でよぶんな記録を「削除」してください。</div>` : ""}</div><div>${stateTag[r.state]}</div></div>
         ${acct ? `<div class="row">${can && r.state !== "done" ? `<button class="btn small" data-due="${r.id}">受け取った</button>${ds.per ? `<button class="btn sub small" data-due2="${r.id}">金額など</button>` : ""}` : ""}${saving ? '<span class="muted">保存中…</span>' : r.list.length ? `<button class="btn sub small" data-undue="${r.id}">取り消す</button>` : ""}</div>` : ""}</div>`; }).join("")}
     </details>
 
@@ -1086,17 +1086,22 @@ function renderLedger() {
       <p class="row"><button class="btn small" id="rppdf">PDFで保存</button><button class="btn sub small" id="rpcsv">Excel用（CSV）で保存</button></p>
       <div id="rpout"></div></div>` : `<p class="muted">収支の記録・修正、活動費の受け取り、まとめの出力は会計の人と管理者だけができます。ほかの人はレシートを送れます。</p>`}
 
-    <h2 id="ledlist">📋 ${state.fy}年の記録（${inFy.length}件）</h2>
-    ${acct && inFy.length ? '<p class="muted">まちがえたときは、その記録の「✏️ 修正」を押すと直せます。</p>' : ""}
+    <details class="card" id="ledlist" ${state.ledOpen ? "open" : ""}><summary>📋 ${state.fy}年の記録（${inFy.length}件）</summary></details>
+    ${!state.ledOpen ? "" : `${acct && inFy.length ? '<p class="muted">まちがえたときは、その記録の「✏️ 修正」を押すと直せます。</p>' : ""}
     ${inFy.map((x) => edInList && x.id === ed.id ? formHtml() : `<div class="card" id="led_${esc(x.id)}">
       <div class="spread"><div><span class="muted">${esc(x.date)}</span>　${esc(catOf(x))} <span class="tag">${placeName(x)}</span></div><b class="${x.type === "income" ? "inc" : x.type === "expense" ? "exp" : ""}">${x.type === "income" ? "+" : x.type === "expense" ? "−" : "⇄ "}${yen(x.amount)}</b></div>
       ${x.member_id ? `<div class="muted" style="margin-top:4px">${label(x.member_id)}さんの${DUES}</div>` : ""}
       ${x.memo ? `<div style="margin-top:4px">${esc(x.memo)}</div>` : ""}
       ${x.receipt_ids.length ? `<div class="thumbs">${x.receipt_ids.map((id) => { const r = rcpById(id); return r ? thumb(r.file_id) : ""; }).join("")}</div>` : ""}
       ${acct && !x.id.startsWith("tmp") ? `<p class="row"><button class="btn sub small" data-edl="${x.id}">✏️ 修正</button><button class="btn sub small" data-dell="${x.id}">削除</button></p>` : x.id.startsWith("tmp") ? '<p class="muted">保存中…</p>' : ""}
-    </div>`).join("") || `<p class="muted">${state.fy}年の記録はまだありません。${ledger.length ? "ほかの年の記録は、上の「収支」の横で年を切り替えると見られます。" : acct ? "「＋ 収支を記録」から登録すると、ここに出て、あとから修正できます。" : ""}</p>`}`;
+    </div>`).join("") || `<p class="muted">${state.fy}年の記録はまだありません。${ledger.length ? "ほかの年の記録は、上の「収支」の横で年を切り替えると見られます。" : acct ? "「＋ 収支を記録」から登録すると、ここに出て、あとから修正できます。" : ""}</p>`}
+    <p><button class="btn sub" id="ledclose" style="width:100%">記録を閉じる</button></p>`}`;
 
-  $("#golist").onclick = () => $("#ledlist").scrollIntoView({ block: "start" });
+  // --- 記録の一覧（ふだんは閉じておき、開いたときだけ中身を出す）
+  const showList = () => $("#ledlist").scrollIntoView({ block: "start" });
+  $("#golist").onclick = () => { state.ledOpen = true; render(); showList(); };
+  $("#ledlist").ontoggle = (e) => { if (e.target.open === !!state.ledOpen) return; state.ledOpen = e.target.open; render(); };
+  if ($("#ledclose")) $("#ledclose").onclick = () => { state.ledOpen = false; $("#ledlist").open = false; render(); showList(); };
   // --- レシート一覧（開いたときだけ写真を読み込む）
   $("#rclist").ontoggle = (e) => { if (e.target.open === !!state.rcOpen) return; state.rcOpen = e.target.open; if (state.rcOpen) fillReceipts(); };
   if (state.rcOpen) fillReceipts();
@@ -1212,7 +1217,7 @@ function renderLedger() {
         if (!writing && (!x || x.date !== body.date || x.amount !== Number(body.amount))) throw new Error("保存した記録を読み直せませんでした（" + (x ? "日付 " + x.date + "・金額 " + x.amount : "記録が見つかりません") + "）");
         return res;
       }).catch((e) => { // 下に小さく出るだけだと気づきにくいので、画面の真ん中に出す
-        dialog(msgHtml("収支を保存できませんでした。\n" + yen(body.amount) + "　" + (body.category || "") + "\n\n理由：" + e.message + "\n\n一覧に出ているか確認して、出ていなければもう一度登録してください。続くときは、この画面の写真を送ってください。"), [[null, "閉じる"]]);
+        dialog(msgHtml("収支を保存できませんでした。\n" + yen(body.amount) + "　" + (body.category || "") + "\n\n理由：" + e.message + "\n\n「記録を見る」を開いて確認し、出ていなければもう一度登録してください。続くときは、この画面の写真を送ってください。"), [[null, "閉じる"]]);
         throw e;
       });
     };
