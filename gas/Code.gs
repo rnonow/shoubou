@@ -12,9 +12,10 @@ var SHEETS = {
   // category：fire＝消防関係（出動記録と連動）／空・other＝その他
   rsvps:     ['event_id', 'member_id', 'status', 'comment', 'updated_at'],
   notices:   ['id', 'title', 'body', 'image_ids', 'created_by', 'created_at'],
-  ledger:    ['id', 'date', 'type', 'amount', 'category', 'memo', 'receipt_ids', 'created_by', 'created_at', 'updated_at', 'account', 'member_id'],
-  // type：income＝収入／expense＝支出／transfer＝銀行と現金のあいだの移動（収入・支出には数えない）
-  // account：cash＝現金（手元の財布）／bank＝銀行。transfer のときは「出したほう」（bank＝引き出し、cash＝預け入れ）。空は現金扱い
+  ledger:    ['id', 'date', 'type', 'amount', 'category', 'memo', 'receipt_ids', 'created_by', 'created_at', 'updated_at', 'account', 'member_id', 'account_to'],
+  // type：income＝収入／expense＝支出／transfer＝お金の場所のあいだの移動（収入・支出には数えない）
+  // account：cash＝現金（手元の財布）／safe＝現金（金庫保管）／bank＝銀行。transfer のときは「出したほう」。空は手元の現金扱い
+  // account_to：transfer のときの「入れたほう」。空（金庫ができる前の記録）は、銀行からなら手元、それ以外なら銀行
   // member_id：活動費を払った団員（活動費の行だけ）
   receipts:  ['id', 'file_id', 'amount', 'memo', 'sent_by', 'sent_at', 'status', 'entry_id'],
   dues:      ['fy', 'amount', 'updated_at'], // 年ごとの活動費（1人あたりの金額）。fy は西暦の年（1月〜12月）
@@ -24,6 +25,7 @@ var SHEET_NAMES = { members: '団員', dispatches: '出動記録', events: 'イ�
 var SETTINGS = '設定';
 var DUES = '活動費'; // 集金の計算に使う項目なので、名前の変更・削除はできない（画面側 DUES と合わせる）
 var DEFAULT_CATS = [DUES, '会費', '補助金', '寄付', '飲食', '消耗品', '備品', '燃料・交通費', '慶弔', 'その他']; // 画面側 CATEGORIES と合わせる
+var ACCOUNTS = ['cash', 'safe', 'bank']; // お金の場所（画面側 ACCOUNTS と合わせる）
 var MAX_CATS = 50, MAX_CAT_LEN = 20;
 var ROLES = ['部長', '副部長', '班長', '会計']; // 各1人まで
 
@@ -134,6 +136,10 @@ function deleteWhere_(key, pred) {
   var sh = sheet_(key), list = rows_(key);
   for (var i = list.length - 1; i >= 0; i--) if (pred(list[i])) sh.deleteRow(list[i]._row);
 }
+/** お金の場所。空や知らない値は手元の現金とみなす */
+function account_(v) { return ACCOUNTS.indexOf(v) >= 0 ? v : 'cash'; }
+/** 移動の「入れたほう」。空の古い記録は、手元と銀行のあいだの移動とみなす */
+function accountTo_(x) { return ACCOUNTS.indexOf(x.account_to) >= 0 ? x.account_to : account_(x.account) === 'bank' ? 'cash' : 'bank'; }
 function newId_() { return Utilities.getUuid().slice(0, 8); }
 function now_() { return new Date().toISOString(); }
 function pubMember_(m) { return { id: m.id, name: m.name, is_admin: m.is_admin === 'true', role: m.role || '', has_app: !!m.token }; } // has_app：本人がアプリに登録済みか（管理者が名前だけ登録した人は false）
@@ -147,7 +153,7 @@ var MAX_DEVICES = 5;
 // ---------- 画面から呼ばれる入口 ----------
 // 画面は action='sync' で全データを1回で受け取り、変更系の操作も最新の全データを返す。
 // 読み取りはキャッシュ（CacheService）から返すので、スプレッドシートを毎回読まない。
-var CACHE_KEY = 'snapshot_v8';
+var CACHE_KEY = 'snapshot_v9';
 var STAMP_KEY = 'snapshot_stamp'; // 書き込みのたびに変わる印。読んでいる間に書き込みがあったかどうかを見分ける
 
 function api(action, body, token) {
@@ -241,7 +247,7 @@ function sync_(token, snap) {
     ledger: (d.ledger || []).map(function (x) {
       return { id: x.id, date: ymd_(x.date), type: x.type, amount: Number(x.amount) || 0, category: x.category, memo: x.memo,
                receipt_ids: x.receipt_ids ? x.receipt_ids.split(',') : [], created_by: x.created_by, updated_at: x.updated_at || x.created_at, created_at: x.created_at,
-               account: x.account === 'bank' ? 'bank' : 'cash', member_id: x.member_id || '' };
+               account: account_(x.account), account_to: x.type === 'transfer' ? accountTo_(x) : '', member_id: x.member_id || '' };
     }),
     receipts: (d.receipts || []).map(function (r) {
       return { id: r.id, file_id: r.file_id, amount: r.amount ? Number(r.amount) : null, memo: r.memo, sent_by: r.sent_by, sent_at: r.sent_at, status: r.status, entry_id: r.entry_id };
@@ -425,7 +431,8 @@ function mutate_(action, b, token) {
       if (action === 'ledger.update' && !entry) fail_('収支の行が見つかりません。');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) fail_('日付を入れてください。');
       if (['income', 'expense', 'transfer'].indexOf(b.type) < 0) fail_('収入・支出・移動のどれかを選んでください。');
-      if (['cash', 'bank'].indexOf(b.account || 'cash') < 0) fail_('現金か銀行かを選んでください。');
+      if (ACCOUNTS.indexOf(b.account || 'cash') < 0 || (b.type === 'transfer' && b.account_to && ACCOUNTS.indexOf(b.account_to) < 0)) fail_('お金の場所（手元・金庫・銀行）を選んでください。');
+      if (b.type === 'transfer' && accountTo_(b) === account_(b.account)) fail_('移動は、「どこから」と「どこへ」に別の場所を選んでください。');
       var amount = cleanAmount_(b.amount, false);
       var recs = rows_('receipts');
       // この行に付けるレシート：選んだ既存レシート＋会計が直接付けた写真
@@ -437,7 +444,7 @@ function mutate_(action, b, token) {
       var e2 = entry || { id: newId || newId_(), created_by: me.id, created_at: now_() };
       var before = entry && entry.receipt_ids ? entry.receipt_ids.split(',') : [];
       e2.date = b.date; e2.type = b.type; e2.amount = String(amount); e2.category = b.category || ''; e2.memo = b.memo || '';
-      e2.account = b.account === 'bank' ? 'bank' : 'cash';
+      e2.account = account_(b.account); e2.account_to = b.type === 'transfer' ? accountTo_(b) : '';
       e2.member_id = b.type === 'income' && b.member_id ? String(b.member_id) : ''; // 活動費を払った団員
       e2.receipt_ids = keep.join(','); e2.updated_at = now_();
       if (entry) update_('ledger', entry._row, e2); else append_('ledger', e2);

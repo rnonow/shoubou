@@ -121,3 +121,4 @@ nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 .catrow .btn{padding:8px 10px;white-space:nowrap}
 .catrow .btn:disabled{opacity:.3}
 .catfix{width:98px;text-align:center}
+.rsvp.acc button{font-size:14px;line-height:1.35;padding:8px 2px}

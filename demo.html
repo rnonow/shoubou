@@ -127,6 +127,7 @@ nav button.on{background:#ffd9d9;border-top-color:#c62828;color:#b71c1c}
 .catrow .btn{padding:8px 10px;white-space:nowrap}
 .catrow .btn:disabled{opacity:.3}
 .catfix{width:98px;text-align:center}
+.rsvp.acc button{font-size:14px;line-height:1.35;padding:8px 2px}
 </style>
 <script>window.APP_CONFIG = { MODE: "demo", TEAM_NAME: "消防団" };</script>
 </head><body>
@@ -292,7 +293,7 @@ function mock(action, b) {
       case "ledger.add": case "ledger.update": {
         const ids = (b.receipt_ids || []).slice();
         saveImgs(b.images).forEach((fid) => { const id = String(++db.seq); db.receipts.push({ id, file_id: fid, sent_by: meId, sent_at: new Date().toISOString(), status: "linked" }); ids.push(id); });
-        const row = { id: b.id || b.new_id || String(++db.seq), date: b.date, type: b.type, account: b.account === "bank" ? "bank" : "cash", member_id: b.type === "income" ? b.member_id || "" : "", amount: Number(b.amount), category: b.category, memo: b.memo, receipt_ids: ids, updated_at: new Date().toISOString(), created_at: db.ledger.find((x) => x.id === b.id)?.created_at || new Date().toISOString() };
+        const row = { id: b.id || b.new_id || String(++db.seq), date: b.date, type: b.type, account: accOf(b), account_to: b.type === "transfer" ? accToOf(b) : "", member_id: b.type === "income" ? b.member_id || "" : "", amount: Number(b.amount), category: b.category, memo: b.memo, receipt_ids: ids, updated_at: new Date().toISOString(), created_at: db.ledger.find((x) => x.id === b.id)?.created_at || new Date().toISOString() };
         db.ledger = db.ledger.filter((x) => x.id !== row.id).concat(row);
         db.receipts.forEach((r) => { if (ids.includes(r.id)) { r.status = "linked"; r.entry_id = row.id; } else if (r.entry_id === row.id) { r.status = "pending"; r.entry_id = ""; } });
         result = { id: row.id }; break; }
@@ -885,20 +886,27 @@ const editCats = (fn) => (d) => { d.categories = fn((d.categories?.length ? d.ca
 const addCat = (name) => mutate("cats.add", { name }, editCats((l) => l.concat(name)));
 const moveCat = (l, name, up) => { const i = l.indexOf(name), j = i + (up ? -1 : 1); if (i >= 0 && j >= 0 && j < l.length) [l[i], l[j]] = [l[j], l[i]]; return l; };
 const renameCat = (d, name, to, past) => { editCats((l) => l.map((c) => (c === name ? to : c)))(d); if (past) d.ledger.forEach((x) => { if (normName(x.category) === normName(name)) x.category = to; }); };
-// お金の場所：cash＝現金（手元の財布）、bank＝銀行。移動（transfer）のときは「出したほう」を表す
-const ACCOUNTS = { cash: "現金（手元）", bank: "銀行" };
-const accOf = (x) => (x.account === "bank" ? "bank" : "cash");
+// お金の場所：cash＝現金（手元の財布）、safe＝現金（金庫保管）、bank＝銀行。サーバー側 ACCOUNTS と合わせる
+// 移動（transfer）のときは account が「出したほう」、account_to が「入れたほう」
+const ACCOUNTS = { cash: "現金（手元）", safe: "現金（金庫保管）", bank: "銀行" };
+const ACC_KEYS = Object.keys(ACCOUNTS), ACC_ICON = { cash: "💴", safe: "🔒", bank: "🏦" }, ACC_SHORT = { cash: "手元", safe: "金庫", bank: "銀行" };
+const accOf = (x) => (ACC_KEYS.includes(x?.account) ? x.account : "cash");
+
+const accToOf = (x) => (ACC_KEYS.includes(x?.account_to) ? x.account_to : accOf(x) === "bank" ? "cash" : "bank");
+const perAcc = (fn) => Object.fromEntries(ACC_KEYS.map((k) => [k, fn(k)]));
 
 function moves(x) {
-  const a = accOf(x), o = a === "bank" ? "cash" : "bank", r = { cash: 0, bank: 0 };
-  if (x.type === "income") r[a] += x.amount;
-  else if (x.type === "expense") r[a] -= x.amount;
-  else if (x.type === "transfer") { r[a] -= x.amount; r[o] += x.amount; }
+  const r = perAcc(() => 0);
+  if (x.type === "income") r[accOf(x)] += x.amount;
+  else if (x.type === "expense") r[accOf(x)] -= x.amount;
+  else if (x.type === "transfer") { r[accOf(x)] -= x.amount; r[accToOf(x)] += x.amount; }
   return r;
 }
-const balances = (list) => list.reduce((s, x) => { const m = moves(x); s.cash += m.cash; s.bank += m.bank; return s; }, { cash: 0, bank: 0 });
-const typeName = (x) => (x.type === "income" ? "収入" : x.type === "expense" ? "支出" : accOf(x) === "bank" ? "引き出し" : "預け入れ");
-const placeName = (x) => (x.type === "transfer" ? (accOf(x) === "bank" ? "銀行→現金" : "現金→銀行") : ACCOUNTS[accOf(x)]);
+const addBal = (s, m) => perAcc((k) => s[k] + m[k]);
+const balances = (list) => list.reduce((s, x) => addBal(s, moves(x)), perAcc(() => 0));
+const totalOf = (b) => ACC_KEYS.reduce((s, k) => s + b[k], 0);
+const typeName = (x) => (x.type === "income" ? "収入" : x.type === "expense" ? "支出" : accToOf(x) === "bank" ? "預け入れ" : accOf(x) === "bank" ? "引き出し" : "移動");
+const placeName = (x) => (x.type === "transfer" ? ACC_SHORT[accOf(x)] + "→" + ACC_SHORT[accToOf(x)] : ACCOUNTS[accOf(x)]);
 const sumType = (list, t) => list.filter((x) => x.type === t).reduce((s, x) => s + x.amount, 0);
 // 日付順。同じ日の中は登録した順（修正しても順番が変わらないように、更新日時は使わない）
 const byDateAsc = (a, b) => (a.date + (a.created_at || a.updated_at || "")).localeCompare(b.date + (b.created_at || b.updated_at || ""));
@@ -974,7 +982,7 @@ function renderLedger() {
   const D = state.data, acct = !!D.can_account || DEMO;
   const ledger = (D.ledger || []).slice().sort((a, b) => byDateAsc(b, a));
   const receipts = D.receipts || [];
-  const bal = balances(ledger), balance = bal.cash + bal.bank;
+  const bal = balances(ledger), balance = totalOf(bal);
   const nowFy = fyOf(new Date().toLocaleDateString("sv-SE"));
   // 開いたまま年をまたいだときも、「今の年」を見ていたなら新しい年に切り替える
   if (!state.fy || (state.nowFy !== nowFy && state.fy === state.nowFy)) state.fy = nowFy;
@@ -994,9 +1002,9 @@ function renderLedger() {
   const thumb = (fid) => (fid.startsWith("data:") ? `<span class="thumb"><img src="${fid}"></span>` : photoBox(fid));
   const treasurer = D.members.find((m) => m.role === "会計");
   const ed = editing;
-  const edType = ed?.type || "expense", edAcc = ed?.account === "bank" ? "bank" : "cash";
-  const accButtons = (type, acc) => (type === "transfer" ? [["cash", "現金→銀行（預け入れ）"], ["bank", "銀行→現金（引き出し）"]] : [["cash", "💴 現金（手元）"], ["bank", "🏦 銀行"]])
-    .map(([v, l]) => `<button class="maybe ${acc === v ? "on" : ""}" data-a="${v}">${l}</button>`).join("");
+  const edType = ed?.type || "expense", edAcc = accOf(ed), edTo = accToOf(ed);
+  const accButtons = (cur) => ACC_KEYS.map((k) => `<button class="maybe ${cur === k ? "on" : ""}" data-a="${k}">${ACC_ICON[k]} ${ACCOUNTS[k].replace("（", "<br>（")}</button>`).join("");
+  const accLabel = (type) => (type === "transfer" ? "どこから（お金を出したほう）" : "お金の場所");
   // 修正中の行が一覧に出ていれば、その場所に入力欄を出す（出ていなければ上の「収支を記録」の場所）
   const edInList = acct && !!ed?.id && inFy.some((x) => x.id === ed.id);
   const payers = D.members.slice().sort((a, b) => roleOrder(a) - roleOrder(b)).map((m) => m.id);
@@ -1007,8 +1015,9 @@ function renderLedger() {
   const formHtml = () => `<details class="card" id="newl" ${ed ? "open" : ""}><summary>${ed && ed.id ? "✏️ 収支を修正" : "＋ 収支を記録（会計）"}</summary>
       <label>日付</label><input type="date" id="ld" data-keep="no" value="${esc(ed?.date || new Date().toLocaleDateString("sv-SE"))}">
       <div class="rsvp" id="ltype">${[["income", "収入", "yes"], ["expense", "支出", "no"], ["transfer", "移動", "maybe"]].map(([v, l, c]) => `<button class="${c} ${edType === v ? "on" : ""}" data-t="${v}">${l}</button>`).join("")}</div>
-      <label id="lacclabel">${edType === "transfer" ? "移動の向き（銀行への預け入れ・銀行からの引き出し）" : "お金の場所"}</label>
-      <div class="rsvp" id="lacc">${accButtons(edType, edAcc)}</div>
+      <label id="lacclabel">${accLabel(edType)}</label>
+      <div class="rsvp acc" id="lacc">${accButtons(edAcc)}</div>
+      <div id="ltowrap" ${edType === "transfer" ? "" : "hidden"}><label>どこへ（お金を入れたほう）</label><div class="rsvp acc" id="lto">${accButtons(edTo)}</div></div>
       <label>金額（円）</label><input id="la" data-keep="no" inputmode="numeric" value="${esc(ed?.amount || "")}">
       <label>項目</label><select id="lc" data-keep="no">${catOptions(ed?.category || "")}</select>
       <div id="lmemwrap" ${edType === "income" && ed?.category === DUES ? "" : "hidden"}><label>だれの${DUES}か（集金の「受領済み」に数えます）</label><select id="lmem" data-keep="no"><option value="">選ばない</option>${payers.map((id) => `<option value="${esc(id)}" ${ed?.member_id === id ? "selected" : ""}>${esc(nameOf(id))}</option>`).join("")}</select></div>
@@ -1021,7 +1030,7 @@ function renderLedger() {
   const stateTag = { done: '<span class="duedone">✓ 受領済み</span>', part: '<span class="tag maybe">一部だけ受領</span>', none: '<span class="tag none">未受領</span>' };
   $("#app").innerHTML = `
     <div class="card"><div class="muted">現在の残高</div><div class="big ${balance < 0 ? "neg" : ""}">${yen(balance)}</div>
-      <table style="margin:4px 0 6px"><tr><td>💴 現金（手元の財布）</td><td class="n ${bal.cash < 0 ? "exp" : ""}">${yen(bal.cash)}</td></tr><tr><td>🏦 銀行</td><td class="n ${bal.bank < 0 ? "exp" : ""}">${yen(bal.bank)}</td></tr></table>
+      <table style="margin:4px 0 6px">${ACC_KEYS.map((k) => `<tr><td>${ACC_ICON[k]} ${k === "cash" ? "現金（手元の財布）" : ACCOUNTS[k]}</td><td class="n ${bal[k] < 0 ? "exp" : ""}">${yen(bal[k])}</td></tr>`).join("")}</table>
       <div class="muted">会計：${treasurer ? label(treasurer) : "（未設定。管理者が団員タブの「役職」で決めてください。決まるまでは管理者が記録できます）"}</div>
       <p><button class="btn sub" id="golist" style="width:100%">📋 記録を見る${acct ? "・修正する" : ""}</button></p></div>
 
@@ -1052,12 +1061,11 @@ function renderLedger() {
 
     <div class="spread"><h2>収支（${state.fy}年）</h2><select id="fy" data-keep="no" style="width:auto">${fys.map((y) => `<option value="${y}" ${y === state.fy ? "selected" : ""}>${y}年</option>`).join("")}</select></div>
     <div class="card"><table>
-      <tr><td>前年からの繰越</td><td class="n">${yen(cb.cash + cb.bank)}</td></tr>
+      <tr><td>前年からの繰越</td><td class="n">${yen(totalOf(cb))}</td></tr>
       <tr><td>収入</td><td class="n inc">+${yen(sumType(inFy, "income"))}</td></tr>
       <tr><td>支出</td><td class="n exp">−${yen(sumType(inFy, "expense"))}</td></tr>
-      <tr><td><b>年末（今）の残高</b></td><td class="n"><b>${yen(eb.cash + eb.bank)}</b></td></tr>
-      <tr><td class="muted">　うち 現金（手元）</td><td class="n muted">${yen(eb.cash)}</td></tr>
-      <tr><td class="muted">　うち 銀行</td><td class="n muted">${yen(eb.bank)}</td></tr></table>
+      <tr><td><b>年末（今）の残高</b></td><td class="n"><b>${yen(totalOf(eb))}</b></td></tr>
+      ${ACC_KEYS.map((k) => `<tr><td class="muted">　うち ${ACCOUNTS[k]}</td><td class="n muted">${yen(eb[k])}</td></tr>`).join("")}</table>
       ${months.length ? `<details id="mon" style="margin-top:8px"><summary>月ごと</summary><table><tr><th>月</th><th class="n">収入</th><th class="n">支出</th></tr>
         ${months.map((r) => `<tr><td>${r.m}月</td><td class="n inc">${r.inc ? yen(r.inc) : ""}</td><td class="n exp">${r.exp ? yen(r.exp) : ""}</td></tr>`).join("")}</table></details>` : ""}
     </div>
@@ -1065,7 +1073,7 @@ function renderLedger() {
     <details class="card" id="dues"><summary>👥 ${DUES}の集金（${state.fy}年）　${ds.per ? `${ds.done}/${ds.count}人 受領済み` : "金額未設定"}</summary>
       <p>1人あたり <b>${ds.per ? yen(ds.per) : "未設定"}</b>${ds.per && ds.perFrom !== state.fy ? `<span class="muted">（${ds.perFrom}年と同じ）</span>` : ""}　集まった額 <b>${yen(ds.got)}</b>${ds.per ? `（予定 ${yen(ds.per * ds.count)}）` : ""}</p>
       ${acct ? `<div class="row"><input id="duea" data-keep="no" inputmode="numeric" placeholder="1人あたりの金額（例：5000）" value="${ds.per || ""}" style="flex:1"><button class="btn sub small" id="dueset">${ds.per ? "変更" : "決める"}</button></div>
-        <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を現金で受け取ったことになり、その人の欄が緑色の「受領済み」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・銀行振込・別の日のときは「金額など」から。" : ""}<br>毎年1月1日に、全員が「未受領」に戻ります。前の年の記録は消えず、上の「収支」の年を切り替えると見られます。</p>
+        <p class="muted">「受け取った」を押すと${ds.per ? "、残りの金額を手元の現金で受け取ったことになり、その人の欄が緑色の「受領済み」に変わります" : "、金額を入れる画面が出ます"}。収支簿にも収入として入ります。${ds.per ? "一部だけ・金庫に入れた・銀行振込・別の日のときは「金額など」から。" : ""}<br>毎年1月1日に、全員が「未受領」に戻ります。前の年の記録は消えず、上の「収支」の年を切り替えると見られます。</p>
         ${ds.unknown.length ? `<div class="duewarn"><b>だれの分か決まっていない${DUES}が${ds.unknown.length}件あります</b><div class="muted">団員を選ぶと、その人が「受領済み」になります。</div>
           ${ds.unknown.map((x) => `<div style="margin-top:8px">${esc(x.date)}　${yen(x.amount)}　${esc(x.memo)}${x.id.startsWith("tmp") ? "" : `<select data-duewho="${esc(x.id)}"><option value="">団員を選ぶ</option>${memberOptions()}</select>`}</div>`).join("")}</div>` : ""}` : ""}
       ${ds.rows.map((r) => { const saving = r.list.some((x) => x.id.startsWith("tmp")), can = acct && !saving && D.members.some((m) => m.id === r.id); return `<div class="duerow ${r.state}"><div class="spread"><div><b>${label(r.id)}</b>${r.got ? `<div class="muted">${yen(r.got)}　${esc(r.list.map((x) => x.date.slice(5).replace("-", "/")).sort().join("、"))}</div>` : ""}${ds.per && r.got > ds.per ? `<div class="exp">1人分より多く記録されています（${r.list.length}件）。二重なら、下の一覧でよぶんな記録を「削除」してください。</div>` : ""}</div><div>${stateTag[r.state]}</div></div>
@@ -1073,7 +1081,7 @@ function renderLedger() {
     </details>
 
     ${acct ? `<div class="card"><h3>📄 ${state.fy}年のまとめを出力</h3>
-      <p class="muted">1年分（${state.fy}年1月〜12月）の収入・支出の一覧、合計、現金・銀行の残高、${DUES}の集金状況を1つのファイルにします。印刷や総会の資料に使えます。</p>
+      <p class="muted">1年分（${state.fy}年1月〜12月）の収入・支出の一覧、合計、お金の場所（手元・金庫・銀行）ごとの残高、${DUES}の集金状況を1つのファイルにします。印刷や総会の資料に使えます。</p>
       <label class="row" style="gap:6px"><input type="checkbox" id="rpph" checked style="width:auto;margin:0"> レシートの写真もPDFに入れる</label>
       <p class="row"><button class="btn small" id="rppdf">PDFで保存</button><button class="btn sub small" id="rpcsv">Excel用（CSV）で保存</button></p>
       <div id="rpout"></div></div>` : `<p class="muted">収支の記録・修正、活動費の受け取り、まとめの出力は会計の人と管理者だけができます。ほかの人はレシートを送れます。</p>`}
@@ -1111,17 +1119,19 @@ function renderLedger() {
     // --- 年間まとめ（会計・管理者だけ）
     $("#rppdf").onclick = () => exportLedgerPdf(state.fy, $("#rpph").checked);
     $("#rpcsv").onclick = () => exportLedgerCsv(state.fy);
-    let type = edType, acc = edAcc;
-    const bindAcc = () => document.querySelectorAll("#lacc button").forEach((b) => (b.onclick = (e) => { e.preventDefault(); acc = b.dataset.a; document.querySelectorAll("#lacc button").forEach((x) => x.classList.toggle("on", x === b)); keepForm(); }));
-    bindAcc();
+    let type = edType, acc = edAcc, to = edTo;
+    const showAcc = () => [["#lacc", acc], ["#lto", to]].forEach(([s, v]) => document.querySelectorAll(s + " button").forEach((x) => x.classList.toggle("on", x.dataset.a === v)));
+    // 移動で「どこから」と「どこへ」が同じ場所になったら、もう片方を入れ替える
+    document.querySelectorAll("#lacc button").forEach((b) => (b.onclick = (e) => { e.preventDefault(); const old = acc; acc = b.dataset.a; if (to === acc) to = old === acc ? accToOf({ account: acc }) : old; showAcc(); keepForm(); }));
+    document.querySelectorAll("#lto button").forEach((b) => (b.onclick = (e) => { e.preventDefault(); const old = to; to = b.dataset.a; if (acc === to && old !== to) acc = old; showAcc(); keepForm(); }));
     document.querySelectorAll("#ltype button").forEach((b) => (b.onclick = (e) => {
       e.preventDefault(); type = b.dataset.t; document.querySelectorAll("#ltype button").forEach((x) => x.classList.toggle("on", x === b));
-      $("#lacc").innerHTML = accButtons(type, acc); bindAcc();
-      $("#lacclabel").textContent = type === "transfer" ? "移動の向き（銀行への預け入れ・銀行からの引き出し）" : "お金の場所";
+      if (to === acc) to = accToOf({ account: acc });
+      showAcc(); $("#lacclabel").textContent = accLabel(type); $("#ltowrap").hidden = type !== "transfer";
       showPayer(); keepForm();
     }));
     // 入力した内容はその都度覚えておく（裏の自動更新で画面が書き直されても、入力が元に戻らないように）
-    const keepForm = () => { editing = { ...(editing || {}), date: $("#ld").value, type, account: acc, amount: $("#la").value, category: $("#lc").value, memo: $("#lm").value, member_id: $("#lmem").value, receipt_ids: editing?.receipt_ids || [] }; };
+    const keepForm = () => { editing = { ...(editing || {}), date: $("#ld").value, type, account: acc, account_to: type === "transfer" ? to : "", amount: $("#la").value, category: $("#lc").value, memo: $("#lm").value, member_id: $("#lmem").value, receipt_ids: editing?.receipt_ids || [] }; };
     const showPayer = () => ($("#lmemwrap").hidden = !(type === "income" && $("#lc").value.trim() === DUES)); // だれの分かは、活動費の収入のときだけ
     $("#newl").oninput = (e) => { if (["ld", "la", "lm"].includes(e.target.id)) keepForm(); };
     $("#lc").onchange = async (e) => {
@@ -1193,7 +1203,7 @@ function renderLedger() {
       if (!isUpdate && !body.new_id) body.new_id = newEntryId();
       return mutate(isUpdate ? "ledger.update" : "ledger.add", body, (d) => {
         d.ledger = d.ledger || [];
-        const row = { id: isUpdate ? body.id : tmpId(), date: body.date, type: body.type, account: body.account, member_id: body.member_id || "", amount: Number(body.amount), category: body.category, memo: body.memo, receipt_ids: body.receipt_ids, updated_at: new Date().toISOString() };
+        const row = { id: isUpdate ? body.id : tmpId(), date: body.date, type: body.type, account: body.account, account_to: body.account_to || "", member_id: body.member_id || "", amount: Number(body.amount), category: body.category, memo: body.memo, receipt_ids: body.receipt_ids, updated_at: new Date().toISOString() };
         if (!isUpdate) row.created_at = row.updated_at;
         if (isUpdate) d.ledger = d.ledger.map((x) => (x.id === body.id ? { ...x, ...row } : x)); else d.ledger.push(row);
         d.receipts.forEach((r) => { if (body.receipt_ids.includes(r.id)) r.status = "linked"; else if (isUpdate && r.entry_id === body.id) { r.status = "pending"; r.entry_id = ""; } });
@@ -1210,7 +1220,7 @@ function renderLedger() {
       if (!$("#ld").value) return toast("日付を入れてください");
       const amount = readYen($("#la").value);
       if (!amount) return toast("金額を数字で入れてください");
-      const body = { id: editing?.id, date: $("#ld").value, type, account: acc, member_id: type === "income" && $("#lc").value.trim() === DUES ? $("#lmem").value : "", amount, category: $("#lc").value.trim(), memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [], images: entryDraft.map((d) => ({ data: d })) };
+      const body = { id: editing?.id, date: $("#ld").value, type, account: acc, account_to: type === "transfer" ? to : "", member_id: type === "income" && $("#lc").value.trim() === DUES ? $("#lmem").value : "", amount, category: $("#lc").value.trim(), memo: $("#lm").value, receipt_ids: editing?.receipt_ids || [], images: entryDraft.map((d) => ({ data: d })) };
       const isUpdate = !!editing?.id;
       const photos = entryDraft.slice();
       if (!isUpdate) body.new_id = editing?.new_id || newEntryId();
@@ -1241,7 +1251,7 @@ function renderLedger() {
     const receiveDetail = async (id) => {
       const fy = state.fy;
       const v = await dialog(`<h3>${esc(nameOf(id))}さんの${DUES}</h3><label>受け取った金額（円）</label><input id="dva" inputmode="numeric" value="${restOf(id) || ""}">
-        <label>お金の場所</label><select id="dvc"><option value="cash">現金（手元）</option><option value="bank">銀行（振込）</option></select>
+        <label>お金の場所</label><select id="dvc">${ACC_KEYS.map((k) => `<option value="${k}">${ACCOUNTS[k]}${k === "bank" ? "（振込）" : ""}</option>`).join("")}</select>
         <label>受け取った日</label><input type="date" id="dvd" value="${dueDate}" min="${fy}-01-01" max="${fy}-12-31">`, [[null, "やめる", "sub"], ["ok", "記録する"]], (box) => {
         const amount = readYen(box.querySelector("#dva").value), date = box.querySelector("#dvd").value;
         if (!amount) return void toast("金額を数字で入れてください");
@@ -1277,9 +1287,9 @@ function fyReport(fy) {
   const all = (state.data.ledger || []).slice().sort(byDateAsc);
   const inFy = all.filter((x) => fyOf(x.date) === fy);
   const start = balances(all.filter((x) => fyOf(x.date) < fy));
-  const run = { ...start };
-  const rows = inFy.map((x, i) => { const m = moves(x); run.cash += m.cash; run.bank += m.bank; return { no: i + 1, x, cash: run.cash, bank: run.bank }; });
-  return { inFy, start, end: { ...run }, rows };
+  let run = start;
+  const rows = inFy.map((x, i) => { run = addBal(run, moves(x)); return { no: i + 1, x, bal: run }; });
+  return { inFy, start, end: run, rows };
 }
 function ledgerReportHtml(fy, withPhotos, imgSrc) {
   const D = state.data, R = fyReport(fy), ds = duesStatus(fy);
@@ -1287,6 +1297,7 @@ function ledgerReportHtml(fy, withPhotos, imgSrc) {
   const inc = (list, a) => list.filter((x) => x.type === "income" && (!a || accOf(x) === a)).reduce((s, x) => s + x.amount, 0);
   const exp = (list, a) => list.filter((x) => x.type === "expense" && (!a || accOf(x) === a)).reduce((s, x) => s + x.amount, 0);
   const tr = (list, a) => list.filter((x) => x.type === "transfer").reduce((s, x) => s + moves(x)[a], 0);
+  const accCells = (fn, tag = "td", cls = "") => ACC_KEYS.map((k) => `<${tag} class="n ${cls}">${fn(k)}</${tag}>`).join("");
   const sign = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + yen(Math.abs(n));
   const cats = (t) => { const m = {}; R.inFy.filter((x) => x.type === t).forEach((x) => (m[catOf(x) || "（項目なし）"] = (m[catOf(x) || "（項目なし）"] || 0) + x.amount)); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
   const months = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => { const ms = R.inFy.filter((x) => Number(x.date.slice(5, 7)) === m); return [m, inc(ms), exp(ms)]; });
@@ -1305,13 +1316,13 @@ table{border-collapse:collapse;width:100%;margin-bottom:6px}th,td{border:1px sol
 <div class="muted">期間：${fy}年1月1日〜${fy}年12月31日　／　作成日：${today}　／　会計：${treasurer ? esc(treasurer.name) : "（未設定）"}</div>
 
 <h2>1. 収支のまとめ</h2>
-<table><tr><th></th><th class="n">現金（手元）</th><th class="n">銀行</th><th class="n">合計</th></tr>
-<tr><td>前年からの繰越</td><td class="n">${yen(R.start.cash)}</td><td class="n">${yen(R.start.bank)}</td><td class="n">${yen(R.start.cash + R.start.bank)}</td></tr>
-<tr><td>収入</td><td class="n inc">${yen(inc(R.inFy, "cash"))}</td><td class="n inc">${yen(inc(R.inFy, "bank"))}</td><td class="n inc">${yen(inc(R.inFy))}</td></tr>
-<tr><td>支出</td><td class="n exp">${yen(exp(R.inFy, "cash"))}</td><td class="n exp">${yen(exp(R.inFy, "bank"))}</td><td class="n exp">${yen(exp(R.inFy))}</td></tr>
-<tr><td>預け入れ・引き出し（移動）</td><td class="n">${sign(tr(R.inFy, "cash"))}</td><td class="n">${sign(tr(R.inFy, "bank"))}</td><td class="n">—</td></tr>
-<tr class="tot"><td>年末の残高（次の年へ繰越）</td><td class="n">${yen(R.end.cash)}</td><td class="n">${yen(R.end.bank)}</td><td class="n">${yen(R.end.cash + R.end.bank)}</td></tr></table>
-<div class="muted">「移動」は銀行への預け入れ・銀行からの引き出しで、収入・支出には含めません。</div>
+<table><tr><th></th>${accCells((k) => ACCOUNTS[k], "th")}<th class="n">合計</th></tr>
+<tr><td>前年からの繰越</td>${accCells((k) => yen(R.start[k]))}<td class="n">${yen(totalOf(R.start))}</td></tr>
+<tr><td>収入</td>${accCells((k) => yen(inc(R.inFy, k)), "td", "inc")}<td class="n inc">${yen(inc(R.inFy))}</td></tr>
+<tr><td>支出</td>${accCells((k) => yen(exp(R.inFy, k)), "td", "exp")}<td class="n exp">${yen(exp(R.inFy))}</td></tr>
+<tr><td>移動（預け入れ・引き出しなど）</td>${accCells((k) => sign(tr(R.inFy, k)))}<td class="n">—</td></tr>
+<tr class="tot"><td>年末の残高（次の年へ繰越）</td>${accCells((k) => yen(R.end[k]))}<td class="n">${yen(totalOf(R.end))}</td></tr></table>
+<div class="muted">「移動」は手元・金庫・銀行のあいだでお金を動かしたもので、収入・支出には含めません。</div>
 
 <div class="half">${catTable("income", "収入の内訳（項目別）")}</div><div class="half">${catTable("expense", "支出の内訳（項目別）")}</div>
 <h3>月ごと</h3>
@@ -1325,13 +1336,13 @@ table{border-collapse:collapse;width:100%;margin-bottom:6px}th,td{border:1px sol
 ${ds.rows.map((r) => `<tr><td>${esc(nameOf(r.id))}</td><td>${{ done: "受領済み", part: "一部", none: "未受領" }[r.state]}</td><td class="n">${r.got ? yen(r.got) : ""}</td><td>${r.list.map((x) => esc(x.date)).join("、")}</td></tr>`).join("")}</table>
 
 <h2>3. 明細（${R.rows.length}件）</h2>
-<table><tr><th>No</th><th>日付</th><th>区分</th><th>場所</th><th>項目・内容</th><th class="n">収入</th><th class="n">支出</th><th class="n">現金残高</th><th class="n">銀行残高</th><th>領収</th></tr>
-<tr><td></td><td></td><td colspan="5">前年からの繰越</td><td class="n">${yen(R.start.cash)}</td><td class="n">${yen(R.start.bank)}</td><td></td></tr>
-${R.rows.map(({ no, x, cash, bank }) => `<tr><td class="n">${no}</td><td class="n">${esc(x.date.slice(5).replace("-", "/"))}</td><td style="white-space:nowrap">${typeName(x)}</td><td style="white-space:nowrap">${x.type === "transfer" ? placeName(x) : accOf(x) === "bank" ? "銀行" : "現金"}</td>
+<table><tr><th>No</th><th>日付</th><th>区分</th><th>場所</th><th>項目・内容</th><th class="n">収入</th><th class="n">支出</th>${accCells((k) => ACC_SHORT[k] + "残高", "th")}<th>領収</th></tr>
+<tr><td></td><td></td><td colspan="5">前年からの繰越</td>${accCells((k) => yen(R.start[k]))}<td></td></tr>
+${R.rows.map(({ no, x, bal }) => `<tr><td class="n">${no}</td><td class="n">${esc(x.date.slice(5).replace("-", "/"))}</td><td style="white-space:nowrap">${typeName(x)}</td><td style="white-space:nowrap">${x.type === "transfer" ? placeName(x) : ACC_SHORT[accOf(x)]}</td>
 <td>${esc(catOf(x))}${catOf(x) && x.memo ? "：" : ""}${esc(x.memo)}${x.type === "transfer" ? `（${yen(x.amount)}）` : ""}</td>
 <td class="n inc">${x.type === "income" ? yen(x.amount) : ""}</td><td class="n exp">${x.type === "expense" ? yen(x.amount) : ""}</td>
-<td class="n">${yen(cash)}</td><td class="n">${yen(bank)}</td><td class="n">${x.receipt_ids.length ? x.receipt_ids.length + "枚" : ""}</td></tr>`).join("")}
-<tr class="tot"><td></td><td></td><td colspan="3">合計・年末残高</td><td class="n">${yen(inc(R.inFy))}</td><td class="n">${yen(exp(R.inFy))}</td><td class="n">${yen(R.end.cash)}</td><td class="n">${yen(R.end.bank)}</td><td></td></tr></table>
+${accCells((k) => yen(bal[k]))}<td class="n">${x.receipt_ids.length ? x.receipt_ids.length + "枚" : ""}</td></tr>`).join("")}
+<tr class="tot"><td></td><td></td><td colspan="3">合計・年末残高</td><td class="n">${yen(inc(R.inFy))}</td><td class="n">${yen(exp(R.inFy))}</td>${accCells((k) => yen(R.end[k]))}<td></td></tr></table>
 
 <h2>確認欄</h2>
 <table class="sign"><tr><th>会計</th><th>監査</th><th>監査</th><th>団長・部長</th></tr><tr><td></td><td></td><td></td><td></td></tr></table>
@@ -1371,11 +1382,11 @@ async function exportLedgerPdf(fy, withPhotos) {
 }
 function exportLedgerCsv(fy) {
   const R = fyReport(fy), q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
-  const lines = [["No", "日付", "区分", "お金の場所", "項目", "内容", "団員", "収入", "支出", "現金残高", "銀行残高", "合計残高", "レシート枚数"]];
-  lines.push(["", "", "繰越", "", "", "前年からの繰越", "", "", "", R.start.cash, R.start.bank, R.start.cash + R.start.bank, ""]);
-  R.rows.forEach(({ no, x, cash, bank }) => lines.push([no, x.date, typeName(x), placeName(x), catOf(x), x.memo, x.member_id ? nameOf(x.member_id) : "",
-    x.type === "income" ? x.amount : "", x.type === "expense" ? x.amount : "", cash, bank, cash + bank, x.receipt_ids.length || ""]));
-  lines.push(["", "", "合計", "", "", "年末の残高", "", sumType(R.inFy, "income"), sumType(R.inFy, "expense"), R.end.cash, R.end.bank, R.end.cash + R.end.bank, ""]);
+  const lines = [["No", "日付", "区分", "お金の場所", "項目", "内容", "団員", "収入", "支出", ...ACC_KEYS.map((k) => ACCOUNTS[k] + "残高"), "合計残高", "レシート枚数"]];
+  lines.push(["", "", "繰越", "", "", "前年からの繰越", "", "", "", ...ACC_KEYS.map((k) => R.start[k]), totalOf(R.start), ""]);
+  R.rows.forEach(({ no, x, bal }) => lines.push([no, x.date, typeName(x), placeName(x), catOf(x), x.memo, x.member_id ? nameOf(x.member_id) : "",
+    x.type === "income" ? x.amount : "", x.type === "expense" ? x.amount : "", ...ACC_KEYS.map((k) => bal[k]), totalOf(bal), x.receipt_ids.length || ""]));
+  lines.push(["", "", "合計", "", "", "年末の残高", "", sumType(R.inFy, "income"), sumType(R.inFy, "expense"), ...ACC_KEYS.map((k) => R.end[k]), totalOf(R.end), ""]);
   const csv = "﻿" + lines.map((l) => l.map(q).join(",")).join("\r\n"); // 先頭の印（BOM）があるとExcelで文字化けしない
   offerFile(new Blob([csv], { type: "text/csv" }), reportName(fy, "csv"));
 }
